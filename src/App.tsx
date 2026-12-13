@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Session } from '@supabase/supabase-js';
+import { useEffect, useState, type FormEvent } from 'react';
+import type { Session } from '@supabase/supabase-js';
 import { supabase } from './lib/supabase';
 import {
   Building2, Plus, Search, Pencil, ArrowLeft, Phone, Mail, MessageCircle, LogOut, Users,
@@ -124,7 +124,7 @@ export default function App() {
     setClientModal(true);
   }
 
-  async function saveClient(e: React.FormEvent) {
+  async function saveClient(e: FormEvent) {
     e.preventDefault();
     setErrorMsg(null);
     const payload = {
@@ -164,7 +164,7 @@ export default function App() {
     setContactModal(true);
   }
 
-  async function saveContact(e: React.FormEvent) {
+  async function saveContact(e: FormEvent) {
     e.preventDefault();
     if (!selectedClient) return;
     setErrorMsg(null);
