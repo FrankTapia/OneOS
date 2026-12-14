@@ -107,7 +107,6 @@ export default function Ideas({ isAdmin, userId }: IdeasProps) {
   const [fTitle, setFTitle] = useState('');
   const [fModule, setFModule] = useState('general');
   const [fKind, setFKind] = useState<Kind>('mejora');
-  const [fFrequency, setFFrequency] = useState<'' | Frequency>('');
   const [fProblem, setFProblem] = useState('');
   const [fProposal, setFProposal] = useState('');
   const [saving, setSaving] = useState(false);
@@ -137,7 +136,6 @@ export default function Ideas({ isAdmin, userId }: IdeasProps) {
     setFTitle('');
     setFModule('general');
     setFKind('mejora');
-    setFFrequency('');
     setFProblem('');
     setFProposal('');
     setFormOpen(true);
@@ -152,7 +150,6 @@ export default function Ideas({ isAdmin, userId }: IdeasProps) {
       title: fTitle.trim(),
       module: fModule,
       kind: fKind,
-      frequency: fFrequency || null,
       problem: fProblem.trim(),
       proposal: fProposal.trim(),
     });
@@ -426,10 +423,6 @@ export default function Ideas({ isAdmin, userId }: IdeasProps) {
                 {Object.entries(KIND_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
               </select>
             </div>
-            <select value={fFrequency} onChange={(e) => setFFrequency(e.target.value as '' | Frequency)} className="w-full px-3 py-2 text-sm border rounded-lg bg-white">
-              <option value="">¿Con qué frecuencia te pasa? (opcional)</option>
-              {Object.entries(FREQUENCY_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-            </select>
             <textarea required rows={3} placeholder="¿Qué problema o dificultad hay hoy? *" value={fProblem} onChange={(e) => setFProblem(e.target.value)} className="w-full px-3 py-2 text-sm border rounded-lg" />
             <textarea required rows={3} placeholder="¿Cómo te gustaría que funcionara? *" value={fProposal} onChange={(e) => setFProposal(e.target.value)} className="w-full px-3 py-2 text-sm border rounded-lg" />
 
