@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { supabase } from './lib/supabase';
 import {
-  Building2, Plus, Search, Pencil, ArrowLeft, Phone, Mail, MessageCircle, LogOut, Users,
+  Building2, Plus, Search, Pencil, ArrowLeft, Phone, Mail, MessageCircle, LogOut, Users, Lock,
 } from 'lucide-react';
 
 interface Client {
@@ -44,13 +44,17 @@ export default function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(true);
 
+  // Login con correo y contraseña
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [authError, setAuthError] = useState<string | null>(null);
+
   const [clients, setClients] = useState<Client[]>([]);
   const [search, setSearch] = useState('');
   const [selectedClient, setSelectedClient] = useState<Client | null>(null);
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Modal Cliente (Crear / Editar)
   const [clientModal, setClientModal] = useState(false);
   const [editingClient, setEditingClient] = useState<Client | null>(null);
   const [cLegal, setCLegal] = useState('');
@@ -59,7 +63,6 @@ export default function App() {
   const [cStatus, setCStatus] = useState<'active' | 'inactive'>('active');
   const [cNotes, setCNotes] = useState('');
 
-  // Modal Contacto (Crear / Editar)
   const [contactModal, setContactModal] = useState(false);
   const [editingContact, setEditingContact] = useState<Contact | null>(null);
   const [kName, setKName] = useState('');
@@ -69,7 +72,10 @@ export default function App() {
   const [kPhone, setKPhone] = useState('');
   const [kWhatsapp, setKWhatsapp] = useState('');
   const [kPrimary, setKPrimary] = useState(false);
-  const [kStatus, setKStatus] = useState<'active' | 'inactive'>('active');
+
+  const hasEnv = Boolean(
+    import.meta.env.VITE_SUPABASE_URL && import.meta.env.VITE_SUPABASE_ANON_KEY
+  );
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
@@ -89,11 +95,14 @@ export default function App() {
     return () => listener.subscription.unsubscribe();
   }, []);
 
-  async function loginWithGoogle() {
-    await supabase.auth.signInWithOAuth({
-      provider: 'google',
-      options: { redirectTo: window.location.origin },
+  async function handleLogin(e: FormEvent) {
+    e.preventDefault();
+    setAuthError(null);
+    const { error } = await supabase.auth.signInWithPassword({
+      email: email.trim(),
+      password,
     });
+    if (error) setAuthError('Correo o contraseña incorrectos: ' + error.message);
   }
 
   async function loadClients() {
@@ -160,7 +169,6 @@ export default function App() {
     setKPhone(contact?.phone || '');
     setKWhatsapp(contact?.whatsapp || '');
     setKPrimary(contact?.is_primary || false);
-    setKStatus(contact?.status || 'active');
     setContactModal(true);
   }
 
@@ -177,7 +185,7 @@ export default function App() {
       phone: kPhone.trim() || null,
       whatsapp: kWhatsapp.trim() || null,
       is_primary: kPrimary,
-      status: kStatus,
+      status: 'active',
     };
 
     const { error } = editingContact
@@ -199,20 +207,57 @@ export default function App() {
   if (!session) {
     return (
       <div className="min-h-screen bg-gradient-to-br from-mcqc-dark to-mcqc-petrol flex items-center justify-center p-4">
-        <div className="w-full max-w-sm bg-white rounded-2xl shadow-xl overflow-hidden text-center">
-          <div className="bg-mcqc-dark p-6 text-white">
+        <div className="w-full max-w-sm bg-white rounded-2xl shadow-xl overflow-hidden">
+          <div className="bg-mcqc-dark p-6 text-white text-center">
             <h1 className="text-2xl font-bold">MCQC One</h1>
             <p className="text-xs text-sky-200 mt-1">MultiConsultores & Qualitas Certification</p>
           </div>
-          <div className="p-8 space-y-4">
-            <p className="text-sm text-slate-600">Inicia sesión con tu cuenta corporativa de Google</p>
+          <form onSubmit={handleLogin} className="p-6 space-y-4">
+            {!hasEnv && (
+              <div className="p-3 text-xs bg-amber-50 text-amber-800 border border-amber-200 rounded-lg">
+                Falta configurar <strong>.env</strong> con tu URL y clave de Supabase.
+              </div>
+            )}
+            {authError && (
+              <div className="p-3 text-xs bg-rose-50 text-rose-700 border border-rose-200 rounded-lg">
+                {authError}
+              </div>
+            )}
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Correo</label>
+              <div className="relative">
+                <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="usuario@empresa.com"
+                  className="w-full pl-9 pr-3 py-2 border rounded-lg text-sm"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Contraseña</label>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                <input
+                  type="password"
+                  required
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full pl-9 pr-3 py-2 border rounded-lg text-sm"
+                />
+              </div>
+            </div>
             <button
-              onClick={loginWithGoogle}
-              className="w-full py-2.5 px-4 bg-mcqc-petrol hover:bg-mcqc-dark text-white font-semibold rounded-lg shadow transition-colors"
+              type="submit"
+              className="w-full py-2.5 px-4 bg-mcqc-petrol hover:bg-mcqc-dark text-white font-semibold rounded-lg shadow"
             >
-              Entrar con Google
+              Iniciar sesión
             </button>
-          </div>
+          </form>
         </div>
       </div>
     );
@@ -234,9 +279,7 @@ export default function App() {
           <Building2 className="w-5 h-5 text-teal-400" /> MCQC One
         </div>
         <div className="flex items-center gap-3 text-xs">
-          <span className="hidden sm:inline text-sky-200">
-            {session.user.user_metadata?.full_name || session.user.email}
-          </span>
+          <span className="hidden sm:inline text-sky-200">{session.user.email}</span>
           <button
             onClick={() => supabase.auth.signOut()}
             className="inline-flex items-center gap-1 px-3 py-1.5 bg-white/10 hover:bg-white/20 rounded-lg"
@@ -392,7 +435,7 @@ export default function App() {
             <input required placeholder="Razón social *" value={cLegal} onChange={(e) => setCLegal(e.target.value)} className="w-full px-3 py-2 text-sm border rounded-lg" />
             <input placeholder="Nombre comercial" value={cTrade} onChange={(e) => setCTrade(e.target.value)} className="w-full px-3 py-2 text-sm border rounded-lg" />
             <input placeholder="RUC" value={cRuc} onChange={(e) => setCRuc(e.target.value)} className="w-full px-3 py-2 text-sm border rounded-lg" />
-            <select value={cStatus} onChange={(e) => setCStatus(e.target.value as any)} className="w-full px-3 py-2 text-sm border rounded-lg bg-white">
+            <select value={cStatus} onChange={(e) => setCStatus(e.target.value as 'active' | 'inactive')} className="w-full px-3 py-2 text-sm border rounded-lg bg-white">
               <option value="active">Activo</option>
               <option value="inactive">Inactivo</option>
             </select>
