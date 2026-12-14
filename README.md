@@ -1,5 +1,5 @@
 MCQC One
-App de gestión de clientes y contactos (React + TypeScript + Vite + Tailwind + Supabase).
+App de gestión de clientes y contactos (React + TypeScript + Vite + Tailwind + Supabase). Para Qualias Certification y MultiConsultores
 Enlaces
 Repositorio: https://github.com/FrankTapia/mcqc-one
 Editor (StackBlitz): https://stackblitz.com/edit/vitejs-vite-8yftzw22
