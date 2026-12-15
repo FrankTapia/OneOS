@@ -42,7 +42,7 @@ export const MODULES: ModuleItem[] = [
   { id: 'certificados', label: 'Certificados', icon: Award },
   { id: 'facturacion', label: 'Facturación', icon: Receipt },
   { id: 'improve', label: 'Improve', icon: Layers },
-  { id: 'ideas', label: 'Ideas y roadmap', icon: Lightbulb },
+  { id: 'ideas', label: 'Ideas y seguimiento', icon: Lightbulb },
   { id: 'admin', label: 'Administración', icon: Settings, adminOnly: true },
 ];
 
