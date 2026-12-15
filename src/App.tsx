@@ -186,8 +186,8 @@ export default function App() {
       <div className="min-h-screen bg-gradient-to-br from-mcqc-dark to-mcqc-petrol flex items-center justify-center p-4">
         <div className="w-full max-w-sm bg-white rounded-2xl shadow-xl overflow-hidden">
           <div className="bg-mcqc-dark p-6 text-white text-center">
-            <h1 className="text-2xl font-bold">OS</h1>
-            <p className="text-xs text-sky-200 mt-1">MultiConsultores · Qualitas Certification</p>
+            <h1 className="text-2xl font-bold">One OS</h1>
+            <p className="text-xs text-sky-200 mt-1">{import.meta.env.VITE_APP_VERSION || 'v1.0.0'}</p>
           </div>
           <form onSubmit={handleLogin} className="p-6 space-y-4">
             {authError && (
