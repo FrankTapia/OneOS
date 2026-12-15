@@ -70,11 +70,6 @@ export default function App() {
     if (!error) setContactCount(count || 0);
   }
 
-  async function loadServicesCatalog() {
-    const list = await fetchServices();
-    if (list) setServices(list);
-  }
-
   async function loadConfig(userId: string) {
     const [s, o, svc, nrm, vr, admin] = await Promise.all([
       fetchSettings(),
@@ -154,13 +149,14 @@ export default function App() {
     setSelectedClient(client);
   }
 
-  function triggerNewOffer(opts?: { clientId?: string; serviceId?: string; description?: string }) {
+  function triggerNewOffer(opts?: { clientId?: string; serviceId?: string; norms?: string[]; description?: string }) {
     setActiveModule('ofertas');
     setSelectedClient(null);
     setOfferDraft({
       token: Date.now(),
       clientId: opts?.clientId,
       serviceId: opts?.serviceId,
+      norms: opts?.norms,
       description: opts?.description,
     });
   }
@@ -343,6 +339,7 @@ export default function App() {
               clients={clients}
               owners={owners}
               services={services}
+              norms={norms}
               onDataChanged={async () => {
                 await Promise.all([loadClients(), loadContactCount()]);
               }}
@@ -354,17 +351,17 @@ export default function App() {
               settings={settings}
               owners={owners}
               services={services}
+              norms={norms}
               departments={DEPARTMENTS}
               draftRequest={offerDraft}
               onDataChanged={() => {
                 loadClients();
                 loadContactCount();
               }}
-              onServicesChanged={loadServicesCatalog}
               onOpenOperations={() => handleSelectModule('operaciones')}
             />
           ) : activeModule === 'operaciones' ? (
-            <Operations clients={clients} owners={owners} />
+            <Operations clients={clients} owners={owners} services={services} />
           ) : activeModule === 'certificados' ? (
             <Certificates clients={clients} />
           ) : activeModule === 'facturacion' ? (
@@ -372,10 +369,10 @@ export default function App() {
               clients={clients}
               settings={settings}
               services={services}
+              norms={norms}
               isAdmin={isAdmin}
               voidReasons={voidReasons}
               searchRequest={invoiceSearchRequest}
-              onServicesChanged={loadServicesCatalog}
             />
           ) : activeModule === 'improve' ? (
             <Improve clients={clients} isAdmin={isAdmin} onOpenInvoice={openInvoiceReference} />

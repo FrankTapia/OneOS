@@ -1,14 +1,15 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { supabase } from '../lib/supabase';
 import { COUNTRIES, formatRucInput, validateRuc } from '../lib/validators';
 import { fmtDate, fmtPercent, nio, toCents, todayISO, usd, usdToNioRound } from '../lib/format';
 import { FALLBACK_VOID_REASONS, type AppSettings } from '../lib/settings';
-import type { Company, ServiceItem, VoidReasonItem } from '../lib/types';
+import type { Company, NormItem, ServiceItem, VoidReasonItem } from '../lib/types';
 import DateInput from './DateInput';
 import AmountInput, { type Currency } from './AmountInput';
 import ClientSearchInput from './ClientSearchInput';
 import Modal from './Modal';
-import { Ban, Check, Download, Pencil, Plus, RotateCcw, Search } from 'lucide-react';
+import ServiceNormField from './ServiceNormField';
+import { Ban, Download, Pencil, Plus, RotateCcw, Search } from 'lucide-react';
 
 export interface InvoiceClient {
   id: string;
@@ -32,6 +33,7 @@ interface Invoice {
   legal_name: string | null;
   concept: string | null;
   service_id: string | null;
+  norms: string[] | null;
   client_id: string | null;
   subtotal_nio: number;
   iva_rate: number;
@@ -55,6 +57,7 @@ interface FormState {
   ruc: string;
   legal_name: string;
   service_id: string;
+  norms: string[];
   concept: string;
   subtotal: string;
   currency: Currency;
@@ -71,16 +74,13 @@ const emptyForm = (company: Company = 'MC', invoiceNumber = ''): FormState => ({
   ruc: '',
   legal_name: '',
   service_id: '',
+  norms: [],
   concept: '',
   subtotal: '',
   currency: 'NIO',
   iva_exempt: false,
   iva_override: '',
 });
-
-const noEnter = (e: KeyboardEvent<HTMLElement>) => {
-  if (e.key === 'Enter') e.preventDefault();
-};
 
 function compareInvoiceNumberDesc(a: string, b: string): number {
   const na = a.trim();
@@ -129,20 +129,20 @@ interface InvoicesProps {
   clients: InvoiceClient[];
   settings: AppSettings;
   services: ServiceItem[];
+  norms: NormItem[];
   isAdmin: boolean;
   voidReasons: VoidReasonItem[];
   searchRequest?: { token: number; company?: Company; query: string } | null;
-  onServicesChanged: () => Promise<void>;
 }
 
 export default function Invoices({
   clients,
   settings,
   services,
+  norms,
   isAdmin,
   voidReasons,
   searchRequest,
-  onServicesChanged,
 }: InvoicesProps) {
   const [company, setCompany] = useState<Company>('MC');
   const [statusFilter, setStatusFilter] = useState<'todas' | InvoiceStatus>('todas');
@@ -157,11 +157,6 @@ export default function Invoices({
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const numberEdited = useRef(false);
-
-  const [servicePanel, setServicePanel] = useState(false);
-  const [nsName, setNsName] = useState('');
-  const [miniError, setMiniError] = useState<string | null>(null);
-  const [miniSaving, setMiniSaving] = useState(false);
 
   const [voidModal, setVoidModal] = useState(false);
   const [voidTarget, setVoidTarget] = useState<Invoice | null>(null);
@@ -227,6 +222,7 @@ export default function Invoices({
           (i.legal_name || '').toLowerCase().includes(q) ||
           (i.ruc || '').toLowerCase().includes(q) ||
           (i.concept || '').toLowerCase().includes(q) ||
+          (i.norms || []).join(' ').toLowerCase().includes(q) ||
           (i.void_reason || '').toLowerCase().includes(q)
         );
       })
@@ -269,9 +265,6 @@ export default function Invoices({
 
   function openForm(invoice?: Invoice) {
     setFormError(null);
-    setMiniError(null);
-    setServicePanel(false);
-    setNsName('');
     numberEdited.current = Boolean(invoice);
     setEditing(invoice || null);
     if (!invoice) {
@@ -286,6 +279,7 @@ export default function Invoices({
         ruc: '',
         legal_name: '',
         service_id: '',
+        norms: [],
         concept: '',
         subtotal: '',
         currency: 'NIO',
@@ -308,6 +302,7 @@ export default function Invoices({
         ruc: invoice.ruc || '',
         legal_name: invoice.legal_name || '',
         service_id: matchedService,
+        norms: invoice.norms || [],
         concept: invoice.concept || (matchedService ? serviceName.get(matchedService) || '' : ''),
         subtotal: String(invoice.subtotal_nio),
         currency: 'NIO',
@@ -374,6 +369,8 @@ export default function Invoices({
     const number = form.invoice_number.trim();
     if (!number) return setFormError('Escribe el número de factura.');
     if (!form.service_id) return setFormError('Selecciona un servicio del catálogo.');
+    const needsNorm = Boolean(services.find((s) => s.id === form.service_id)?.requires_norm);
+    if (needsNorm && form.norms.length === 0) return setFormError('Selecciona al menos una norma para este servicio.');
 
     const invoiceCompany = form.company;
     const payload = {
@@ -385,6 +382,7 @@ export default function Invoices({
       ruc,
       legal_name: form.legal_name.trim(),
       service_id: form.service_id,
+      norms: needsNorm ? form.norms : [],
       concept: form.concept.trim() || serviceName.get(form.service_id) || '',
       client_id: form.client_id || null,
       subtotal_nio: subtotalNio,
@@ -411,34 +409,6 @@ export default function Invoices({
     setCompany(invoiceCompany);
     setModal(false);
     await loadInvoices();
-  }
-
-  async function saveNewService() {
-    setMiniError(null);
-    const name = nsName.trim().replace(/\s+/g, ' ');
-    if (!name) return setMiniError('Escribe el nombre del servicio o producto.');
-    setMiniSaving(true);
-    const { data, error } = await supabase
-      .from('service_catalog')
-      .insert({ name })
-      .select('id, name, active')
-      .single();
-    setMiniSaving(false);
-    if (error || !data) {
-      return setMiniError(error?.code === '23505' ? `Ya existe "${name}" en el catálogo.` : error?.message || 'Error al agregar servicio.');
-    }
-    await onServicesChanged();
-    setForm((f) => {
-      const prevName = f.service_id ? serviceName.get(f.service_id) || '' : '';
-      const shouldSync = !f.concept.trim() || f.concept.trim() === prevName;
-      return {
-        ...f,
-        service_id: data.id,
-        concept: shouldSync ? data.name : f.concept,
-      };
-    });
-    setServicePanel(false);
-    setNsName('');
   }
 
   async function saveVoid(e: FormEvent) {
@@ -486,7 +456,7 @@ export default function Invoices({
   }
 
   function exportCsv() {
-    const header = ['Empresa', 'Numero', 'Estado', 'Fecha', 'Fecha_Anulacion', 'RUC', 'Razon_Social', 'Concepto', 'Subtotal_NIO', 'IVA_NIO', 'Total_NIO', 'Total_USD', 'Comentario'];
+    const header = ['Empresa', 'Numero', 'Estado', 'Fecha', 'Fecha_Anulacion', 'RUC', 'Razon_Social', 'Concepto', 'Normas', 'Subtotal_NIO', 'IVA_NIO', 'Total_NIO', 'Total_USD', 'Comentario'];
     const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
     const rows = filtered.map((i) => [
       i.company,
@@ -497,6 +467,7 @@ export default function Invoices({
       i.ruc || '',
       i.legal_name || '',
       i.concept || '',
+      (i.norms || []).join(' + '),
       i.subtotal_nio,
       i.iva_nio,
       i.total_nio,
@@ -533,7 +504,6 @@ export default function Invoices({
   const subtotalOk = form.subtotal.trim() !== '' && Number.isFinite(typedSubtotal) && typedSubtotal >= 0;
   const previewSubtotalNio = !subtotalOk ? 0 : form.currency === 'USD' ? usdToNioRound(typedSubtotal, previewRate) : typedSubtotal;
   const pv = preview(previewSubtotalNio, previewRate, previewIva, previewIvaOverride);
-  const activeServices = services.filter((s) => s.active || s.id === form.service_id);
 
   if (loading) return <p className="text-sm text-slate-500">Cargando facturas...</p>;
 
@@ -668,7 +638,12 @@ export default function Invoices({
                     ) : (
                       <>
                         <p className="font-medium text-mcqc-dark truncate">{i.legal_name}</p>
-                        {i.concept && <p className="text-xs text-slate-500 truncate">{i.concept}</p>}
+                        {i.concept && (
+                          <p className="text-xs text-slate-500 truncate">
+                            {i.concept}
+                            {i.norms && i.norms.length > 0 && <span> · {i.norms.join(', ')}</span>}
+                          </p>
+                        )}
                       </>
                     )}
                   </div>
@@ -765,7 +740,12 @@ export default function Invoices({
                       ) : (
                         <>
                           <p className="text-sm font-medium text-mcqc-dark truncate">{i.legal_name}</p>
-                          {i.concept && <p className="text-xs text-slate-500 truncate">{i.concept}</p>}
+                          {i.concept && (
+                          <p className="text-xs text-slate-500 truncate">
+                            {i.concept}
+                            {i.norms && i.norms.length > 0 && <span> · {i.norms.join(', ')}</span>}
+                          </p>
+                        )}
                         </>
                       )}
                     </div>
@@ -882,65 +862,31 @@ export default function Invoices({
 
           <input required placeholder="Razón social *" value={form.legal_name} onChange={(e) => setField('legal_name', e.target.value)} className={inputCls} />
 
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <span className="text-xs font-medium text-slate-700">Producto / Servicio (catálogo) *</span>
-              <button
-                type="button"
-                onClick={() => {
-                  setMiniError(null);
-                  setServicePanel((v) => !v);
-                }}
-                className="text-xs text-mcqc-petrol hover:underline"
-              >
-                {servicePanel ? 'Cancelar' : '+ Agregar al catálogo'}
-              </button>
-            </div>
-            <select
-              required
-              value={form.service_id}
-              onChange={(e) => {
-                const id = e.target.value;
-                setForm((f) => {
-                  const prevName = f.service_id ? serviceName.get(f.service_id) || '' : '';
-                  const nextName = id ? serviceName.get(id) || '' : '';
-                  const shouldSync = !f.concept.trim() || f.concept.trim() === prevName;
-                  return {
-                    ...f,
-                    service_id: id,
-                    concept: shouldSync ? nextName : f.concept,
-                  };
-                });
-              }}
-              className={`${inputCls} bg-white`}
-            >
-              <option value="">— Selecciona un servicio del catálogo —</option>
-              {activeServices.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-            </select>
-          </div>
-
-          {servicePanel && (
-            <div onKeyDown={noEnter} className="p-3 rounded-lg border border-slate-200 bg-slate-50 space-y-2">
-              <p className="text-xs font-semibold text-mcqc-dark">Nuevo servicio al catálogo</p>
-              {miniError && <p className="text-xs text-rose-700">{miniError}</p>}
-              <div className="flex gap-2">
-                <input
-                  placeholder="Ej. Auditoría FSSC 22000"
-                  value={nsName}
-                  onChange={(e) => setNsName(e.target.value)}
-                  className={inputCls}
-                />
-                <button
-                  type="button"
-                  disabled={miniSaving}
-                  onClick={saveNewService}
-                  className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium bg-mcqc-petrol text-white rounded-lg shrink-0"
-                >
-                  <Check className="w-3.5 h-3.5" /> Agregar
-                </button>
-              </div>
-            </div>
-          )}
+          <ServiceNormField
+            label="Producto / Servicio (catálogo) *"
+            services={services}
+            norms={norms}
+            serviceId={form.service_id}
+            selectedNorms={form.norms}
+            selectClassName={`${inputCls} bg-white`}
+            required
+            normRequired
+            onServiceChange={(id) => {
+              const svc = services.find((s) => s.id === id);
+              setForm((f) => {
+                const prevName = f.service_id ? serviceName.get(f.service_id) || '' : '';
+                const nextName = id ? serviceName.get(id) || '' : '';
+                const shouldSync = !f.concept.trim() || f.concept.trim() === prevName;
+                return {
+                  ...f,
+                  service_id: id,
+                  norms: svc?.requires_norm ? f.norms : [],
+                  concept: shouldSync ? nextName : f.concept,
+                };
+              });
+            }}
+            onNormsChange={(list) => setForm((f) => ({ ...f, norms: list }))}
+          />
 
           <textarea
             rows={2}

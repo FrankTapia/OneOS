@@ -4,7 +4,8 @@ import { fmtDate, nio, nioToUsd, todayISO, usd, usdToNio } from '../lib/format';
 import { RUC_RE, WA_RE, COUNTRIES, formatRucInput, normalizeWhatsapp, validateRuc } from '../lib/validators';
 import type { AppSettings, OfferOwner } from '../lib/settings';
 import { clearOtherPrimaries, findDuplicateContactMessage } from '../lib/contacts';
-import type { Company, ServiceItem } from '../lib/types';
+import type { Company, NormItem, ServiceItem } from '../lib/types';
+import ServiceNormField from './ServiceNormField';
 import DateInput from './DateInput';
 import AmountInput, { type Currency } from './AmountInput';
 import Modal from './Modal';
@@ -34,6 +35,7 @@ interface Offer {
   client_id: string;
   contact_id: string | null;
   service_id: string | null;
+  norms: string[] | null;
   company: Company;
   status: OfferStatus;
   offer_code: string;
@@ -90,6 +92,7 @@ interface FormState {
   client_id: string;
   contact_id: string;
   service_id: string;
+  norms: string[];
   company: Company;
   status: OfferStatus;
   offer_code: string;
@@ -107,6 +110,7 @@ const emptyForm = (): FormState => ({
   client_id: '',
   contact_id: '',
   service_id: '',
+  norms: [],
   company: 'QC',
   status: 'pendiente',
   offer_code: '',
@@ -128,6 +132,7 @@ export interface OfferDraftRequest {
   token: number;
   clientId?: string;
   serviceId?: string;
+  norms?: string[];
   description?: string;
 }
 
@@ -136,10 +141,10 @@ interface OffersProps {
   settings: AppSettings;
   owners: OfferOwner[];
   services: ServiceItem[];
+  norms: NormItem[];
   departments: Record<string, string>;
   draftRequest?: OfferDraftRequest | null;
   onDataChanged: () => void;
-  onServicesChanged: () => Promise<void>;
   onOpenOperations: () => void;
 }
 
@@ -148,10 +153,10 @@ export default function Offers({
   settings,
   owners,
   services,
+  norms,
   departments,
   draftRequest,
   onDataChanged,
-  onServicesChanged,
   onOpenOperations,
 }: OffersProps) {
   const currentRate = settings.exchangeRate;
@@ -192,9 +197,6 @@ export default function Offers({
   const [nkEmail, setNkEmail] = useState('');
   const [nkWhatsapp, setNkWhatsapp] = useState('');
 
-  const [servicePanel, setServicePanel] = useState(false);
-  const [nsName, setNsName] = useState('');
-
   const [miniError, setMiniError] = useState<string | null>(null);
   const [miniSaving, setMiniSaving] = useState(false);
 
@@ -214,6 +216,7 @@ export default function Offers({
         ...f,
         client_id: draftRequest.clientId || f.client_id,
         service_id: draftRequest.serviceId || f.service_id,
+        norms: draftRequest.norms ?? f.norms,
         description: draftRequest.description || f.description,
       }));
     }
@@ -297,7 +300,6 @@ export default function Offers({
     setMiniError(null);
     setClientPanel(false);
     setContactPanel(false);
-    setServicePanel(false);
     setEditing(offer || null);
     setForm(
       offer
@@ -305,6 +307,7 @@ export default function Offers({
             client_id: offer.client_id,
             contact_id: offer.contact_id || '',
             service_id: offer.service_id || '',
+            norms: offer.norms || [],
             company: offer.company,
             status: offer.status,
             offer_code: offer.offer_code,
@@ -333,6 +336,9 @@ export default function Offers({
     if (!form.contact_id) return setFormError('Selecciona el contacto de la oferta (o agrega uno nuevo).');
     if (!form.owner) return setFormError('Selecciona el responsable.');
     if (!code) return setFormError('Escribe el código de oferta.');
+    const chosenService = services.find((s) => s.id === form.service_id);
+    const needsNorm = Boolean(chosenService?.requires_norm);
+    if (needsNorm && form.norms.length === 0) return setFormError('Selecciona al menos una norma para este servicio.');
     if (form.subtotal === '' || !Number.isFinite(subtotal) || subtotal < 0) {
       return setFormError(`El monto debe ser mayor o igual a 0.`);
     }
@@ -351,6 +357,7 @@ export default function Offers({
       client_id: form.client_id,
       contact_id: form.contact_id,
       service_id: form.service_id || null,
+      norms: needsNorm ? form.norms : [],
       company: form.company,
       status: form.status,
       offer_code: code,
@@ -462,30 +469,6 @@ export default function Offers({
     setNkWhatsapp('');
   }
 
-  async function saveNewService() {
-    setMiniError(null);
-    const name = nsName.trim().replace(/\s+/g, ' ');
-    if (!name) return setMiniError('Escribe el nombre del servicio o producto.');
-    setMiniSaving(true);
-    const { data, error } = await supabase
-      .from('service_catalog')
-      .insert({ name })
-      .select('id, name, active')
-      .single();
-    setMiniSaving(false);
-    if (error || !data) {
-      return setMiniError(error?.code === '23505' ? `Ya existe "${name}" en el catálogo.` : error?.message || 'Error al agregar servicio.');
-    }
-    await onServicesChanged();
-    setForm((f) => ({
-      ...f,
-      service_id: data.id,
-      description: f.description || data.name,
-    }));
-    setServicePanel(false);
-    setNsName('');
-  }
-
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return offers.filter((o) => {
@@ -498,6 +481,7 @@ export default function Offers({
         (o.contact_id ? contactName.get(o.contact_id) || '' : '').toLowerCase().includes(q) ||
         (clientName.get(o.client_id) || '').toLowerCase().includes(q) ||
         (o.service_id ? serviceName.get(o.service_id) || '' : '').toLowerCase().includes(q) ||
+        (o.norms || []).join(' ').toLowerCase().includes(q) ||
         (o.description || '').toLowerCase().includes(q)
       );
     });
@@ -513,8 +497,6 @@ export default function Offers({
   const activeOwnerNames = owners.filter((o) => o.active).map((o) => o.name);
   const formOwnerNames =
     form.owner && !activeOwnerNames.includes(form.owner) ? [...activeOwnerNames, form.owner] : activeOwnerNames;
-
-  const activeServices = services.filter((s) => s.active || s.id === form.service_id);
 
   const typedAmount = Number(form.subtotal);
   const amountOk = form.subtotal !== '' && Number.isFinite(typedAmount) && typedAmount >= 0;
@@ -634,7 +616,10 @@ export default function Offers({
             </div>
 
             {o.service_id && (
-              <p className="text-xs font-medium text-mcqc-petrol">{serviceName.get(o.service_id)}</p>
+              <p className="text-xs font-medium text-mcqc-petrol">
+                {serviceName.get(o.service_id)}
+                {o.norms && o.norms.length > 0 && <span className="font-normal text-slate-500"> · {o.norms.join(', ')}</span>}
+              </p>
             )}
             {o.description && <p className="text-sm text-slate-600">{o.description}</p>}
 
@@ -683,7 +668,6 @@ export default function Offers({
                   onClick={() => {
                     setMiniError(null);
                     setContactPanel(false);
-                    setServicePanel(false);
                     setClientPanel((v) => !v);
                   }}
                   className="inline-flex items-center gap-1 text-xs text-mcqc-petrol hover:underline"
@@ -713,7 +697,6 @@ export default function Offers({
                     onClick={() => {
                       setMiniError(null);
                       setClientPanel(false);
-                      setServicePanel(false);
                       setContactPanel((v) => !v);
                     }}
                     className="inline-flex items-center gap-1 text-xs text-mcqc-petrol hover:underline"
@@ -796,63 +779,25 @@ export default function Offers({
             </div>
           )}
 
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <span className="text-xs font-medium text-slate-700">Producto / Servicio (catálogo)</span>
-              <button
-                type="button"
-                onClick={() => {
-                  setMiniError(null);
-                  setClientPanel(false);
-                  setContactPanel(false);
-                  setServicePanel((v) => !v);
-                }}
-                className="text-xs text-mcqc-petrol hover:underline"
-              >
-                {servicePanel ? 'Cancelar' : '+ Agregar al catálogo'}
-              </button>
-            </div>
-            <select
-              value={form.service_id}
-              onChange={(e) => {
-                const id = e.target.value;
-                setForm((f) => ({
-                  ...f,
-                  service_id: id,
-                  description: f.description || (id ? serviceName.get(id) || '' : ''),
-                }));
-              }}
-              className={`${inputCls} bg-white`}
-            >
-              <option value="">— Selecciona un servicio del catálogo —</option>
-              {activeServices.map((s) => (
-                <option key={s.id} value={s.id}>{s.name}</option>
-              ))}
-            </select>
-          </div>
-
-          {servicePanel && (
-            <div onKeyDown={noEnter} className="p-3 rounded-lg border border-slate-200 bg-slate-50 space-y-2">
-              <p className="text-xs font-semibold text-mcqc-dark">Nuevo servicio al catálogo</p>
-              {miniError && <p className="text-xs text-rose-700">{miniError}</p>}
-              <div className="flex gap-2">
-                <input
-                  placeholder="Ej. Auditoría FSSC 22000"
-                  value={nsName}
-                  onChange={(e) => setNsName(e.target.value)}
-                  className={inputCls}
-                />
-                <button
-                  type="button"
-                  disabled={miniSaving}
-                  onClick={saveNewService}
-                  className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium bg-mcqc-petrol text-white rounded-lg shrink-0"
-                >
-                  <Check className="w-3.5 h-3.5" /> Agregar
-                </button>
-              </div>
-            </div>
-          )}
+          <ServiceNormField
+            label="Producto / Servicio (catálogo)"
+            services={services}
+            norms={norms}
+            serviceId={form.service_id}
+            selectedNorms={form.norms}
+            selectClassName={`${inputCls} bg-white`}
+            normRequired
+            onServiceChange={(id) => {
+              const svc = services.find((s) => s.id === id);
+              setForm((f) => ({
+                ...f,
+                service_id: id,
+                norms: svc?.requires_norm ? f.norms : [],
+                description: f.description || (id ? serviceName.get(id) || '' : ''),
+              }));
+            }}
+            onNormsChange={(list) => setForm((f) => ({ ...f, norms: list }))}
+          />
 
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
             <div>

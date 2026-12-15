@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { supabase } from '../lib/supabase';
 import { addBusinessDays, daysUntil, fmtDate, todayISO, usd, nio } from '../lib/format';
 import type { OfferOwner } from '../lib/settings';
-import type { Company } from '../lib/types';
+import type { Company, ServiceItem } from '../lib/types';
 import DateInput from './DateInput';
 import Modal from './Modal';
 import { Search, ChevronLeft, ChevronRight, CalendarDays, User } from 'lucide-react';
@@ -31,6 +31,8 @@ interface OfferInfo {
   subtotal_nio: number;
   description: string | null;
   owner: string;
+  service_id: string | null;
+  norms: string[] | null;
 }
 
 interface Order {
@@ -52,7 +54,7 @@ interface Order {
 }
 
 const ORDER_SELECT =
-  '*, offer:offers(offer_code, client_id, company, subtotal_usd, subtotal_nio, description, owner)';
+  '*, offer:offers(offer_code, client_id, company, subtotal_usd, subtotal_nio, description, owner, service_id, norms)';
 
 const SERVICE_TYPES: Record<ServiceType, string> = {
   auditoria: 'Auditoría',
@@ -174,9 +176,10 @@ const formOf = (o: Order): FormState => ({
 interface OperationsProps {
   clients: OperationsClient[];
   owners: OfferOwner[];
+  services: ServiceItem[];
 }
 
-export default function Operations({ clients, owners }: OperationsProps) {
+export default function Operations({ clients, owners, services }: OperationsProps) {
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
   const [pageError, setPageError] = useState<string | null>(null);
@@ -229,6 +232,8 @@ export default function Operations({ clients, owners }: OperationsProps) {
     return map;
   }, [clients]);
 
+  const serviceName = useMemo(() => new Map(services.map((s) => [s.id, s.name])), [services]);
+
   const columns = showInvoiced ? COLUMNS : COLUMNS.filter((c) => c.id !== 'facturado');
 
   const filtered = useMemo(() => {
@@ -238,12 +243,13 @@ export default function Operations({ clients, owners }: OperationsProps) {
       if (typeFilter && o.service_type !== typeFilter) return false;
       if (assigneeFilter && o.assignee !== assigneeFilter) return false;
       if (q) {
-        const hay = `${clientName.get(o.offer.client_id) || ''} ${o.offer.offer_code} ${o.offer.description || ''}`.toLowerCase();
+        const svc = o.offer.service_id ? serviceName.get(o.offer.service_id) || '' : '';
+        const hay = `${clientName.get(o.offer.client_id) || ''} ${o.offer.offer_code} ${o.offer.description || ''} ${svc} ${(o.offer.norms || []).join(' ')}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [orders, search, companyFilter, typeFilter, assigneeFilter, clientName]);
+  }, [orders, search, companyFilter, typeFilter, assigneeFilter, clientName, serviceName]);
 
   const assigneeNames = Array.from(
     new Set([...owners.map((o) => o.name), ...orders.map((o) => o.assignee || '').filter(Boolean)])
@@ -457,6 +463,12 @@ export default function Operations({ clients, owners }: OperationsProps) {
                     <div>
                       <p className="text-sm font-semibold text-mcqc-dark truncate">{clientName.get(o.offer.client_id) || 'Cliente'}</p>
                       <p className="text-xs text-slate-500">{SERVICE_TYPES[o.service_type]}</p>
+                      {o.offer.service_id && (
+                        <p className="text-xs font-medium text-mcqc-petrol">
+                          {serviceName.get(o.offer.service_id)}
+                          {o.offer.norms && o.offer.norms.length > 0 && <span className="font-normal text-slate-500"> · {o.offer.norms.join(', ')}</span>}
+                        </p>
+                      )}
                       {o.offer.description && <p className="text-xs text-slate-500 line-clamp-2 mt-1">{o.offer.description}</p>}
                     </div>
                     <div className="text-xs text-slate-600 space-y-0.5">
@@ -500,6 +512,12 @@ export default function Operations({ clients, owners }: OperationsProps) {
               <p className="text-xs text-slate-500 font-mono tabular-nums">
                 {editing.offer.company} · {usd(editing.offer.subtotal_usd)} · {nio(editing.offer.subtotal_nio)} · {editing.offer.owner}
               </p>
+              {editing.offer.service_id && (
+                <p className="text-xs font-medium text-mcqc-petrol">
+                  {serviceName.get(editing.offer.service_id)}
+                  {editing.offer.norms && editing.offer.norms.length > 0 && <span className="font-normal text-slate-500"> · {editing.offer.norms.join(', ')}</span>}
+                </p>
+              )}
               {editing.offer.description && <p className="text-xs text-slate-500">{editing.offer.description}</p>}
             </div>
 

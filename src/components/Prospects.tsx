@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { supabase } from '../lib/supabase';
 import { COUNTRIES, countryLabel, formatRucInput, normalizeWhatsapp, validateRuc, WA_RE } from '../lib/validators';
 import type { OfferOwner } from '../lib/settings';
-import { DEPARTMENTS, type Client, type ServiceItem } from '../lib/types';
+import { DEPARTMENTS, type Client, type NormItem, type ServiceItem } from '../lib/types';
+import ServiceNormField from './ServiceNormField';
 import Modal from './Modal';
 import { ArrowRight, Mail, MessageCircle, Pencil, Plus, Search, Target, UserCheck } from 'lucide-react';
 
@@ -33,6 +34,7 @@ interface Prospect {
   whatsapp: string | null;
   owner: string | null;
   service_id: string | null;
+  norms: string[] | null;
   status: ProspectStatus;
   notes: string | null;
   client_id: string | null;
@@ -44,14 +46,16 @@ interface ProspectsProps {
   clients: Client[];
   owners: OfferOwner[];
   services: ServiceItem[];
+  norms: NormItem[];
   onDataChanged: () => Promise<void>;
-  onCreateOfferFromProspect: (opts: { clientId: string; serviceId?: string; description?: string }) => void;
+  onCreateOfferFromProspect: (opts: { clientId: string; serviceId?: string; norms?: string[]; description?: string }) => void;
 }
 
 export default function Prospects({
   clients,
   owners,
   services,
+  norms,
   onDataChanged,
   onCreateOfferFromProspect,
 }: ProspectsProps) {
@@ -73,6 +77,7 @@ export default function Prospects({
   const [pWhatsapp, setPWhatsapp] = useState('');
   const [pOwner, setPOwner] = useState('');
   const [pServiceId, setPServiceId] = useState('');
+  const [pNorms, setPNorms] = useState<string[]>([]);
   const [pStatus, setPStatus] = useState<ProspectStatus>('nuevo');
   const [pNotes, setPNotes] = useState('');
   const [formErr, setFormErr] = useState<string | null>(null);
@@ -105,7 +110,6 @@ export default function Prospects({
   const serviceMap = useMemo(() => new Map(services.map((s) => [s.id, s.name])), [services]);
   const clientMap = useMemo(() => new Map(clients.map((c) => [c.id, c.legal_name])), [clients]);
   const activeOwners = owners.filter((o) => o.active).map((o) => o.name);
-  const activeServices = services.filter((s) => s.active);
 
   function openForm(p?: Prospect) {
     setFormErr(null);
@@ -119,6 +123,7 @@ export default function Prospects({
     setPWhatsapp(p?.whatsapp || '');
     setPOwner(p?.owner || '');
     setPServiceId(p?.service_id || '');
+    setPNorms(p?.norms || []);
     setPStatus(p?.status || 'nuevo');
     setPNotes(p?.notes || '');
     setModal(true);
@@ -141,6 +146,7 @@ export default function Prospects({
       whatsapp: wa || null,
       owner: pOwner || null,
       service_id: pServiceId || null,
+      norms: services.find((s) => s.id === pServiceId)?.requires_norm ? pNorms : [],
       status: pStatus,
       notes: pNotes.trim() || null,
     };
@@ -234,6 +240,7 @@ export default function Prospects({
     onCreateOfferFromProspect({
       clientId,
       serviceId: svcId,
+      norms: qualifying.norms && qualifying.norms.length > 0 ? qualifying.norms : undefined,
       description: svcName || qualifying.notes || undefined,
     });
   }
@@ -245,7 +252,8 @@ export default function Prospects({
     return (
       p.company_name.toLowerCase().includes(q) ||
       `${p.contact_first_name || ''} ${p.contact_last_name || ''}`.toLowerCase().includes(q) ||
-      (p.notes || '').toLowerCase().includes(q)
+      (p.notes || '').toLowerCase().includes(q) ||
+      (p.norms || []).join(' ').toLowerCase().includes(q)
     );
   });
 
@@ -319,6 +327,7 @@ export default function Prospects({
             {p.service_id && (
               <p className="text-xs font-medium text-mcqc-petrol">
                 Interés: {serviceMap.get(p.service_id) || 'Servicio'}
+                {p.norms && p.norms.length > 0 && <span className="font-normal text-slate-500"> · {p.norms.join(', ')}</span>}
               </p>
             )}
             {p.notes && <p className="text-sm text-slate-600">{p.notes}</p>}
@@ -414,11 +423,21 @@ export default function Prospects({
               className={inputCls}
             />
           </div>
-          <div className="grid grid-cols-2 gap-2">
-            <select value={pServiceId} onChange={(e) => setPServiceId(e.target.value)} className={`${inputCls} bg-white`}>
-              <option value="">Servicio de interés (opcional)</option>
-              {activeServices.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-            </select>
+          <ServiceNormField
+            label="Servicio de interés (opcional)"
+            emptyLabel="— Sin servicio de interés —"
+            services={services}
+            norms={norms}
+            serviceId={pServiceId}
+            selectedNorms={pNorms}
+            selectClassName={`${inputCls} bg-white`}
+            onServiceChange={(id) => {
+              setPServiceId(id);
+              if (!services.find((s) => s.id === id)?.requires_norm) setPNorms([]);
+            }}
+            onNormsChange={setPNorms}
+          />
+          <div className="grid grid-cols-1 gap-2">
             <select value={pOwner} onChange={(e) => setPOwner(e.target.value)} className={`${inputCls} bg-white`}>
               <option value="">Responsable</option>
               {activeOwners.map((o) => <option key={o} value={o}>{o}</option>)}
