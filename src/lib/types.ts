@@ -41,6 +41,16 @@ export interface ServiceItem {
   id: string;
   name: string;
   active: boolean;
+  category: string;
+  sort_order: number;
+  requires_norm: boolean;
+}
+
+export interface NormItem {
+  id: string;
+  name: string;
+  active: boolean;
+  sort_order: number;
 }
 
 export interface VoidReasonItem {

@@ -2,19 +2,20 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { supabase } from '../lib/supabase';
 import { fmtDateTime, fmtPercent } from '../lib/format';
 import type { AppSettings } from '../lib/settings';
-import type { ServiceItem, UserRoleRow, VoidReasonItem } from '../lib/types';
+import type { NormItem, ServiceItem, UserRoleRow, VoidReasonItem } from '../lib/types';
 import Modal from './Modal';
-import { Ban, Briefcase, Plus, Power, Settings, ShieldCheck } from 'lucide-react';
+import { ArrowDown, ArrowUp, Ban, Briefcase, ListChecks, Plus, Power, Settings, ShieldCheck } from 'lucide-react';
 
 interface AdminProps {
   settings: AppSettings;
   currentUserId: string;
   services: ServiceItem[];
+  norms: NormItem[];
   voidReasons: VoidReasonItem[];
   onChanged: () => void | Promise<void>;
 }
 
-export default function Admin({ settings, currentUserId, services, voidReasons, onChanged }: AdminProps) {
+export default function Admin({ settings, currentUserId, services, norms, voidReasons, onChanged }: AdminProps) {
   // Parámetros económicos
   const [rateText, setRateText] = useState(String(settings.exchangeRate));
   const [ivaText, setIvaText] = useState(fmtPercent(settings.ivaRate));
@@ -30,8 +31,16 @@ export default function Admin({ settings, currentUserId, services, voidReasons, 
 
   // Catálogo de productos / servicios
   const [newService, setNewService] = useState('');
+  const [newServiceCategory, setNewServiceCategory] = useState('');
+  const [newServiceRequiresNorm, setNewServiceRequiresNorm] = useState(false);
   const [serviceErr, setServiceErr] = useState<string | null>(null);
   const [savingService, setSavingService] = useState(false);
+  const [serviceDrafts, setServiceDrafts] = useState<Record<string, { name?: string; category?: string }>>({});
+
+  // Normas (se eligen en ofertas, facturas y prospectos)
+  const [newNorm, setNewNorm] = useState('');
+  const [normErr, setNormErr] = useState<string | null>(null);
+  const [savingNorm, setSavingNorm] = useState(false);
 
   // Motivos de anulación de facturas
   const [newVoidReason, setNewVoidReason] = useState('');
@@ -92,25 +101,104 @@ export default function Admin({ settings, currentUserId, services, voidReasons, 
     await commitParams(rate, ivaRate);
   }
 
+  // Categorías en el orden en que aparecen en el catálogo (por el menor sort_order de cada una)
+  const categories: string[] = [];
+  [...services]
+    .sort((a, b) => a.sort_order - b.sort_order || a.name.localeCompare(b.name, 'es'))
+    .forEach((s) => {
+      if (!categories.includes(s.category)) categories.push(s.category);
+    });
+
   async function addService(e: FormEvent) {
     e.preventDefault();
     setServiceErr(null);
     const name = newService.trim().replace(/\s+/g, ' ');
+    const category = newServiceCategory.trim().replace(/\s+/g, ' ');
     if (!name) return;
+    if (!category) return setServiceErr('Elige o escribe una categoría.');
+    const inCategory = services.filter((s) => s.category === category);
+    const sortOrder = inCategory.length
+      ? Math.max(...inCategory.map((s) => s.sort_order)) + 10
+      : (services.length ? Math.max(...services.map((s) => s.sort_order)) : 0) + 100;
     setSavingService(true);
-    const { error } = await supabase.from('service_catalog').insert({ name });
+    const { error } = await supabase
+      .from('service_catalog')
+      .insert({ name, category, sort_order: sortOrder, requires_norm: newServiceRequiresNorm });
     setSavingService(false);
     if (error) {
       return setServiceErr(error.code === '23505' ? `Ya existe "${name}" en el catálogo.` : error.message);
     }
     setNewService('');
+    setNewServiceRequiresNorm(false);
     await onChanged();
   }
 
-  async function toggleService(s: ServiceItem) {
+  async function updateService(
+    id: string,
+    patch: Partial<Pick<ServiceItem, 'name' | 'category' | 'active' | 'requires_norm' | 'sort_order'>>,
+  ) {
     setServiceErr(null);
-    const { error } = await supabase.from('service_catalog').update({ active: !s.active }).eq('id', s.id);
-    if (error) return setServiceErr(error.message);
+    const { error } = await supabase.from('service_catalog').update(patch).eq('id', id);
+    if (error) {
+      setServiceErr(error.code === '23505' ? 'Ya existe un servicio con ese nombre.' : error.message);
+    }
+    await onChanged();
+  }
+
+  function commitServiceDraft(s: ServiceItem, field: 'name' | 'category') {
+    const draft = serviceDrafts[s.id]?.[field];
+    if (draft === undefined) return;
+    const clean = draft.trim().replace(/\s+/g, ' ');
+    setServiceDrafts((prev) => {
+      const next = { ...prev, [s.id]: { ...prev[s.id] } };
+      delete next[s.id][field];
+      return next;
+    });
+    if (!clean || clean === s[field]) return;
+    updateService(s.id, { [field]: clean });
+  }
+
+  async function moveService(s: ServiceItem, dir: -1 | 1) {
+    const group = services
+      .filter((x) => x.category === s.category)
+      .sort((a, b) => a.sort_order - b.sort_order || a.name.localeCompare(b.name, 'es'));
+    const idx = group.findIndex((x) => x.id === s.id);
+    const other = group[idx + dir];
+    if (!other) return;
+    setServiceErr(null);
+    // Se reasigna el orden de todo el grupo para evitar empates
+    const base = Math.min(...group.map((x) => x.sort_order));
+    const reordered = [...group];
+    reordered[idx] = other;
+    reordered[idx + dir] = s;
+    const results = await Promise.all(
+      reordered.map((x, i) => supabase.from('service_catalog').update({ sort_order: base + i * 10 }).eq('id', x.id)),
+    );
+    const failed = results.find((r: { error: { message: string } | null }) => r.error);
+    if (failed?.error) setServiceErr(failed.error.message);
+    await onChanged();
+  }
+
+  async function addNorm(e: FormEvent) {
+    e.preventDefault();
+    setNormErr(null);
+    const name = newNorm.trim().replace(/\s+/g, ' ');
+    if (!name) return;
+    const sortOrder = norms.filter((n) => n.name !== 'Otra').reduce((m, n) => Math.max(m, n.sort_order), 0) + 10;
+    setSavingNorm(true);
+    const { error } = await supabase.from('norms').insert({ name, sort_order: Math.min(sortOrder, 98) });
+    setSavingNorm(false);
+    if (error) {
+      return setNormErr(error.code === '23505' ? `Ya existe "${name}".` : error.message);
+    }
+    setNewNorm('');
+    await onChanged();
+  }
+
+  async function toggleNorm(n: NormItem) {
+    setNormErr(null);
+    const { error } = await supabase.from('norms').update({ active: !n.active }).eq('id', n.id);
+    if (error) return setNormErr(error.message);
     await onChanged();
   }
 
@@ -207,29 +295,160 @@ export default function Admin({ settings, currentUserId, services, voidReasons, 
           <h2 className="text-base font-bold text-mcqc-dark flex items-center gap-2">
             <Briefcase className="w-4 h-4" /> Catálogo de Productos y Servicios
           </h2>
-          <p className="text-xs text-slate-500">Se usa para normalizar la selección en Ofertas, Prospectos y Facturación.</p>
+          <p className="text-xs text-slate-500">
+            Se usa para normalizar la selección en Ofertas, Prospectos y Facturación, y llega a Proyectos desde la oferta.
+            Renombrar un servicio es seguro: los registros lo enlazan por identificador. Si marcas «Lleva norma», al elegirlo
+            se podrán seleccionar una o varias normas.
+          </p>
         </div>
         {serviceErr && <div className="p-3 text-sm bg-rose-50 text-rose-700 border border-rose-200 rounded-lg">{serviceErr}</div>}
+
+        <datalist id="service-categories">
+          {categories.map((c) => (
+            <option key={c} value={c} />
+          ))}
+        </datalist>
+
+        {categories.map((category) => {
+          const group = services
+            .filter((s) => s.category === category)
+            .sort((a, b) => a.sort_order - b.sort_order || a.name.localeCompare(b.name, 'es'));
+          return (
+            <div key={category} className="space-y-1.5">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                {category} <span className="font-normal text-slate-400">({group.length})</span>
+              </h3>
+              <ul className="divide-y divide-slate-100 border border-slate-200 rounded-lg">
+                {group.map((s, idx) => (
+                  <li key={s.id} className="p-2.5 flex flex-col xl:flex-row xl:items-center justify-between gap-2 text-sm">
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                      <div className="flex flex-col shrink-0">
+                        <button
+                          type="button"
+                          title="Subir"
+                          aria-label={`Subir ${s.name}`}
+                          disabled={idx === 0}
+                          onClick={() => moveService(s, -1)}
+                          className="p-0.5 text-slate-400 hover:text-slate-700 disabled:opacity-30"
+                        >
+                          <ArrowUp className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          title="Bajar"
+                          aria-label={`Bajar ${s.name}`}
+                          disabled={idx === group.length - 1}
+                          onClick={() => moveService(s, 1)}
+                          className="p-0.5 text-slate-400 hover:text-slate-700 disabled:opacity-30"
+                        >
+                          <ArrowDown className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <input
+                        maxLength={120}
+                        aria-label="Nombre del servicio"
+                        value={serviceDrafts[s.id]?.name ?? s.name}
+                        onChange={(e) => setServiceDrafts((prev) => ({ ...prev, [s.id]: { ...prev[s.id], name: e.target.value } }))}
+                        onBlur={() => commitServiceDraft(s, 'name')}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                        }}
+                        className={`${inputCls} ${s.active ? '' : 'text-slate-400'}`}
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <input
+                        list="service-categories"
+                        maxLength={60}
+                        aria-label="Categoría"
+                        title="Categoría (escribe una nueva para crearla)"
+                        value={serviceDrafts[s.id]?.category ?? s.category}
+                        onChange={(e) => setServiceDrafts((prev) => ({ ...prev, [s.id]: { ...prev[s.id], category: e.target.value } }))}
+                        onBlur={() => commitServiceDraft(s, 'category')}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                        }}
+                        className="w-40 px-2.5 py-1 text-xs border border-slate-200 rounded-lg"
+                      />
+                      <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={s.requires_norm}
+                          onChange={(e) => updateService(s.id, { requires_norm: e.target.checked })}
+                        />
+                        Lleva norma
+                      </label>
+                      {!s.active && <span className="text-xs text-slate-400">(Inactivo)</span>}
+                      <button
+                        type="button"
+                        onClick={() => updateService(s.id, { active: !s.active })}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs bg-slate-100 hover:bg-slate-200 rounded-lg"
+                      >
+                        <Power className="w-3.5 h-3.5" /> {s.active ? 'Desactivar' : 'Activar'}
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          );
+        })}
+        {services.length === 0 && (
+          <p className="px-3 py-4 text-sm text-slate-500 text-center border border-slate-200 rounded-lg">Sin servicios registrados.</p>
+        )}
+
+        <form onSubmit={addService} className="flex flex-col lg:flex-row gap-2 lg:items-center pt-1">
+          <input maxLength={120} placeholder="Nombre del servicio o producto..." value={newService} onChange={(e) => setNewService(e.target.value)} className={inputCls} />
+          <input
+            list="service-categories"
+            maxLength={60}
+            placeholder="Categoría..."
+            value={newServiceCategory}
+            onChange={(e) => setNewServiceCategory(e.target.value)}
+            className={`${inputCls} lg:w-56`}
+          />
+          <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer select-none whitespace-nowrap">
+            <input type="checkbox" checked={newServiceRequiresNorm} onChange={(e) => setNewServiceRequiresNorm(e.target.checked)} />
+            Lleva norma
+          </label>
+          <button type="submit" disabled={savingService || !newService.trim() || !newServiceCategory.trim()} className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-medium bg-mcqc-petrol text-white rounded-lg hover:bg-mcqc-dark disabled:opacity-50 shrink-0">
+            <Plus className="w-4 h-4" /> Agregar
+          </button>
+        </form>
+      </div>
+
+      {/* Normas */}
+      <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
+        <div>
+          <h2 className="text-base font-bold text-mcqc-dark flex items-center gap-2">
+            <ListChecks className="w-4 h-4" /> Normas
+          </h2>
+          <p className="text-xs text-slate-500">
+            Opciones del selector de normas en los servicios que «llevan norma». Los registros guardan el nombre de la norma como
+            texto, por eso no se renombran ni se borran: si una ya no se usa, desactívala y deja de ofrecerse en registros nuevos.
+          </p>
+        </div>
+        {normErr && <div className="p-3 text-sm bg-rose-50 text-rose-700 border border-rose-200 rounded-lg">{normErr}</div>}
         <ul className="divide-y divide-slate-100 border border-slate-200 rounded-lg">
-          {services.map((s) => (
-            <li key={s.id} className="flex items-center justify-between gap-3 px-3 py-2.5 text-sm">
-              <span className={s.active ? 'text-slate-800' : 'text-slate-400'}>
-                {s.name} {!s.active && <span className="text-xs">(Inactivo)</span>}
+          {norms.map((n) => (
+            <li key={n.id} className="flex items-center justify-between gap-3 px-3 py-2 text-sm">
+              <span className={n.active ? 'text-slate-800' : 'text-slate-400'}>
+                {n.name} {!n.active && <span className="text-xs">(Inactiva)</span>}
               </span>
               <button
                 type="button"
-                onClick={() => toggleService(s)}
+                onClick={() => toggleNorm(n)}
                 className="inline-flex items-center gap-1 px-2.5 py-1 text-xs bg-slate-100 hover:bg-slate-200 rounded-lg"
               >
-                <Power className="w-3.5 h-3.5" /> {s.active ? 'Desactivar' : 'Activar'}
+                <Power className="w-3.5 h-3.5" /> {n.active ? 'Desactivar' : 'Activar'}
               </button>
             </li>
           ))}
-          {services.length === 0 && <li className="px-3 py-4 text-sm text-slate-500 text-center">Sin servicios registrados.</li>}
+          {norms.length === 0 && <li className="px-3 py-4 text-sm text-slate-500 text-center">Sin normas registradas.</li>}
         </ul>
-        <form onSubmit={addService} className="flex gap-2">
-          <input maxLength={120} placeholder="Nombre del servicio o producto..." value={newService} onChange={(e) => setNewService(e.target.value)} className={inputCls} />
-          <button type="submit" disabled={savingService || !newService.trim()} className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-mcqc-petrol text-white rounded-lg hover:bg-mcqc-dark disabled:opacity-50 shrink-0">
+        <form onSubmit={addNorm} className="flex gap-2">
+          <input maxLength={60} placeholder="Nueva norma (ej. ISO 22000)..." value={newNorm} onChange={(e) => setNewNorm(e.target.value)} className={inputCls} />
+          <button type="submit" disabled={savingNorm || !newNorm.trim()} className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-mcqc-petrol text-white rounded-lg hover:bg-mcqc-dark disabled:opacity-50 shrink-0">
             <Plus className="w-4 h-4" /> Agregar
           </button>
         </form>

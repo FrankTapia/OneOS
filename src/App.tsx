@@ -6,6 +6,7 @@ import {
   FALLBACK_SETTINGS,
   FALLBACK_VOID_REASONS,
   fetchIsAdmin,
+  fetchNorms,
   fetchOwners,
   fetchServices,
   fetchSettings,
@@ -13,7 +14,7 @@ import {
   type AppSettings,
   type OfferOwner,
 } from './lib/settings';
-import { DEPARTMENTS, type Client, type Company, type ServiceItem, type VoidReasonItem } from './lib/types';
+import { DEPARTMENTS, type Client, type Company, type NormItem, type ServiceItem, type VoidReasonItem } from './lib/types';
 import Sidebar, { MODULES, type ModuleId } from './components/Sidebar';
 import Dashboard from './components/Dashboard';
 import Clients from './components/Clients';
@@ -36,6 +37,7 @@ export default function App() {
   const [settings, setSettings] = useState<AppSettings>(FALLBACK_SETTINGS);
   const [owners, setOwners] = useState<OfferOwner[]>(FALLBACK_OWNERS);
   const [services, setServices] = useState<ServiceItem[]>([]);
+  const [norms, setNorms] = useState<NormItem[]>([]);
   const [voidReasons, setVoidReasons] = useState<VoidReasonItem[]>(FALLBACK_VOID_REASONS);
   const [isAdmin, setIsAdmin] = useState(false);
 
@@ -74,16 +76,18 @@ export default function App() {
   }
 
   async function loadConfig(userId: string) {
-    const [s, o, svc, vr, admin] = await Promise.all([
+    const [s, o, svc, nrm, vr, admin] = await Promise.all([
       fetchSettings(),
       fetchOwners(),
       fetchServices(),
+      fetchNorms(),
       fetchVoidReasons(),
       fetchIsAdmin(userId),
     ]);
     setSettings(s ?? FALLBACK_SETTINGS);
     setOwners(o ?? FALLBACK_OWNERS);
     setServices(svc ?? []);
+    setNorms(nrm ?? []);
     setVoidReasons(vr ?? FALLBACK_VOID_REASONS);
     setIsAdmin(admin);
   }
@@ -112,6 +116,7 @@ export default function App() {
         setSettings(FALLBACK_SETTINGS);
         setOwners(FALLBACK_OWNERS);
         setServices([]);
+        setNorms([]);
         setVoidReasons(FALLBACK_VOID_REASONS);
         setIsAdmin(false);
         setActiveModule('dashboard');
@@ -381,6 +386,7 @@ export default function App() {
               settings={settings}
               currentUserId={session.user.id}
               services={services}
+              norms={norms}
               voidReasons={voidReasons}
               onChanged={() => loadConfig(session.user.id)}
             />

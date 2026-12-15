@@ -16,6 +16,7 @@ interface DbState {
   app_settings: Row[];
   offer_owners: Row[];
   service_catalog: Row[];
+  norms: Row[];
   void_reasons: Row[];
   prospects: Row[];
   improve_accounts: Row[];
@@ -63,11 +64,20 @@ function createSeedData(): DbState {
       { id: 'own-5', name: 'Ana', active: true },
     ],
     service_catalog: [
-      { id: s1, name: 'Auditoría ISO 9001:2015', active: true, created_at: new Date().toISOString() },
-      { id: s2, name: 'Auditoría Interna de Calidad', active: true, created_at: new Date().toISOString() },
-      { id: s3, name: 'Implementación BPM / HACCP', active: true, created_at: new Date().toISOString() },
-      { id: s4, name: 'Curso Seguridad e Higiene Ocupacional', active: true, created_at: new Date().toISOString() },
-      { id: s5, name: 'Licencia Anual Software Improve', active: true, created_at: new Date().toISOString() },
+      { id: s1, name: 'Auditoría ISO 9001:2015', active: true, category: 'Auditorías', sort_order: 10, requires_norm: true, created_at: new Date().toISOString() },
+      { id: s2, name: 'Auditoría Interna de Calidad', active: true, category: 'Auditorías', sort_order: 20, requires_norm: true, created_at: new Date().toISOString() },
+      { id: s3, name: 'Implementación BPM / HACCP', active: true, category: 'Implementación', sort_order: 110, requires_norm: false, created_at: new Date().toISOString() },
+      { id: s4, name: 'Curso Seguridad e Higiene Ocupacional', active: true, category: 'Capacitación', sort_order: 210, requires_norm: false, created_at: new Date().toISOString() },
+      { id: s5, name: 'Licencia Anual Software Improve', active: true, category: 'Improve', sort_order: 410, requires_norm: false, created_at: new Date().toISOString() },
+    ],
+    norms: [
+      { id: 'nm-1', name: 'ISO 9001', active: true, sort_order: 10, created_at: new Date().toISOString() },
+      { id: 'nm-2', name: 'ISO 14001', active: true, sort_order: 20, created_at: new Date().toISOString() },
+      { id: 'nm-3', name: 'ISO 45001', active: true, sort_order: 30, created_at: new Date().toISOString() },
+      { id: 'nm-4', name: 'ISO 19011', active: true, sort_order: 40, created_at: new Date().toISOString() },
+      { id: 'nm-5', name: 'FSSC 22000', active: true, sort_order: 50, created_at: new Date().toISOString() },
+      { id: 'nm-6', name: 'HACCP', active: true, sort_order: 60, created_at: new Date().toISOString() },
+      { id: 'nm-7', name: 'Otra', active: true, sort_order: 99, created_at: new Date().toISOString() },
     ],
     void_reasons: [
       { id: 'vr-1', label: 'Error de impresión', active: true, created_at: new Date().toISOString() },

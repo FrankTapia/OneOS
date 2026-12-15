@@ -1,6 +1,6 @@
 import { supabase } from './supabase';
 import { EXCHANGE_RATE, DEFAULT_IVA_RATE } from './format';
-import type { ServiceItem, VoidReasonItem } from './types';
+import type { NormItem, ServiceItem, VoidReasonItem } from './types';
 
 export interface AppSettings {
   exchangeRate: number;
@@ -62,9 +62,27 @@ export async function fetchOwners(): Promise<OfferOwner[] | null> {
 }
 
 export async function fetchServices(): Promise<ServiceItem[] | null> {
-  const { data, error } = await supabase.from('service_catalog').select('id, name, active').order('name');
+  const { data, error } = await supabase
+    .from('service_catalog')
+    .select('id, name, active, category, sort_order, requires_norm')
+    .order('sort_order')
+    .order('name');
   if (error || !data) return null;
   return data as ServiceItem[];
+}
+
+export async function fetchNorms(): Promise<NormItem[] | null> {
+  try {
+    const { data, error } = await supabase
+      .from('norms')
+      .select('id, name, active, sort_order')
+      .order('sort_order')
+      .order('name');
+    if (error || !data) return null;
+    return data as NormItem[];
+  } catch {
+    return null;
+  }
 }
 
 export async function fetchVoidReasons(): Promise<VoidReasonItem[] | null> {
