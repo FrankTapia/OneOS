@@ -66,6 +66,7 @@ export default function Clients({
   const [cCountry, setCCountry] = useState('NI');
   const [cRuc, setCRuc] = useState('');
   const [cStatus, setCStatus] = useState<'active' | 'inactive'>('active');
+  const [cIvaExempt, setCIvaExempt] = useState(false);
   const [cNotes, setCNotes] = useState('');
   const [clientErr, setClientErr] = useState<string | null>(null);
   const [savingClient, setSavingClient] = useState(false);
@@ -168,6 +169,7 @@ export default function Clients({
     setCCountry(client?.country || 'NI');
     setCRuc(client?.ruc || '');
     setCStatus(client?.status || 'active');
+    setCIvaExempt(Boolean(client?.is_iva_exempt));
     setCNotes(client?.notes || '');
     setClientModal(true);
   }
@@ -203,6 +205,7 @@ export default function Clients({
       country: cCountry,
       ruc,
       status: cStatus,
+      is_iva_exempt: cIvaExempt,
       notes: cNotes.trim() || null,
     };
 
@@ -386,9 +389,14 @@ export default function Clients({
           <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-xl font-bold text-mcqc-dark">{selectedClient.legal_name}</h2>
-              <span className={`text-xs font-semibold ${selectedClient.status === 'active' ? 'text-emerald-700' : 'text-slate-500'}`}>
-                {selectedClient.status === 'active' ? 'Activo' : 'Inactivo'}
-              </span>
+              <div className="flex items-center gap-2.5">
+                {selectedClient.is_iva_exempt && (
+                  <span className="text-xs font-medium text-amber-700">Exonerado de IVA</span>
+                )}
+                <span className={`text-xs font-semibold ${selectedClient.status === 'active' ? 'text-emerald-700' : 'text-slate-500'}`}>
+                  {selectedClient.status === 'active' ? 'Activo' : 'Inactivo'}
+                </span>
+              </div>
             </div>
             <p className="text-sm text-slate-500 flex flex-wrap items-center gap-2">
               <span>{selectedClient.trade_name || 'Sin nombre comercial'}</span>
@@ -570,6 +578,9 @@ export default function Clients({
                   </p>
                 </div>
                 <div className="flex items-center gap-3 shrink-0">
+                  {c.is_iva_exempt && (
+                    <span className="text-xs font-medium text-amber-700">Exonerado IVA</span>
+                  )}
                   <span className={`text-xs font-medium ${c.status === 'active' ? 'text-emerald-700' : 'text-slate-400'}`}>
                     {c.status === 'active' ? 'Activo' : 'Inactivo'}
                   </span>
@@ -666,6 +677,10 @@ export default function Clients({
             <label className="block text-xs font-medium text-slate-700 mb-1">Notas</label>
             <textarea rows={2} value={cNotes} onChange={(e) => setCNotes(e.target.value)} className={inputCls} />
           </div>
+          <label className="flex items-center gap-2 text-sm text-slate-700 pt-1">
+            <input type="checkbox" checked={cIvaExempt} onChange={(e) => setCIvaExempt(e.target.checked)} />
+            Cliente exonerado de IVA (IVA 0 %)
+          </label>
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setClientModal(false)} className="px-4 py-2 text-sm bg-slate-100 rounded-lg">
               Cancelar
