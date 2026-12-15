@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { supabase, envProblem } from './lib/supabase';
 import { RUC_RE, WA_RE, normalizeWhatsapp } from './lib/validators';
-import Sidebar, { type ModuleId } from './components/Sidebar';
+import Sidebar, { MODULES, type ModuleId } from './components/Sidebar';
 import Dashboard from './components/Dashboard';
 import Contacts from './components/Contacts';
 import Offers from './components/Offers';
@@ -18,7 +18,7 @@ import {
 import { useEscape } from './lib/useEscape';
 import { clearOtherPrimaries, findDuplicateContactMessage } from './lib/contacts';
 import {
-  Building2, Plus, Search, Pencil, ArrowLeft, Mail, MessageCircle, LogOut, Users, Lock, AlertTriangle, MapPin,
+  Building2, Plus, Search, Pencil, ArrowLeft, Mail, MessageCircle, LogOut, Users, Lock, AlertTriangle, MapPin, Lightbulb, ChevronRight,
 } from 'lucide-react';
 
 interface Client {
@@ -546,20 +546,72 @@ export default function App() {
   });
 
   const activeClients = clients.filter((c) => c.status === 'active').length;
+  const currentModule = MODULES.find((m) => m.id === activeModule) ?? MODULES[0];
+  const ActiveIcon = currentModule.icon;
 
   return (
     <div className="min-h-screen bg-mcqc-surface text-slate-800">
-      <header className="bg-mcqc-dark text-white px-4 sm:px-6 h-16 flex items-center justify-between">
-        <div className="flex items-center gap-2 font-bold text-lg">
-          <Building2 className="w-5 h-5 text-teal-400" /> MCQC One
-        </div>
-        <div className="flex items-center gap-3 text-xs">
-          <span className="hidden sm:inline text-sky-200">{session.user.email}</span>
+      <header className="sticky top-0 z-40 bg-mcqc-dark text-white px-4 sm:px-6 h-16 flex items-center justify-between gap-3 border-b border-white/10">
+        <div className="flex items-center gap-2 min-w-0">
           <button
-            onClick={() => supabase.auth.signOut()}
-            className="inline-flex items-center gap-1 px-3 py-1.5 bg-white/10 hover:bg-white/20 rounded-lg"
+            type="button"
+            onClick={() => handleSelectModule('dashboard')}
+            className="flex items-center gap-2 font-bold text-base sm:text-lg shrink-0 hover:text-teal-300 transition-colors"
+            title="Ir al Dashboard"
           >
-            <LogOut className="w-3.5 h-3.5" /> Salir
+            <Building2 className="w-5 h-5 text-teal-400" />
+            <span>MCQC One</span>
+          </button>
+
+          <span className="text-white/30 select-none">/</span>
+
+          <div className="flex items-center gap-1.5 text-sm font-medium text-sky-100 min-w-0">
+            <ActiveIcon className="w-4 h-4 text-teal-300 shrink-0" />
+            <span className="truncate">{currentModule.label}</span>
+            {selectedClient && activeModule === 'clientes' && (
+              <>
+                <ChevronRight className="w-3.5 h-3.5 text-white/40 shrink-0" />
+                <span className="truncate text-teal-300 font-semibold">
+                  {selectedClient.trade_name || selectedClient.legal_name}
+                </span>
+              </>
+            )}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 sm:gap-3 text-xs shrink-0">
+          <button
+            type="button"
+            onClick={() => handleSelectModule('ofertas')}
+            className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 bg-teal-500 hover:bg-teal-400 text-slate-950 font-semibold rounded-lg transition-colors"
+            title="Ir a Ofertas"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Nueva Oferta</span>
+            <span className="sm:hidden">Oferta</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleSelectModule('ideas')}
+            className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 bg-amber-400/15 hover:bg-amber-400/25 text-amber-200 border border-amber-300/20 font-medium rounded-lg transition-colors"
+            title="Ir a Ideas y roadmap"
+          >
+            <Lightbulb className="w-3.5 h-3.5 text-amber-300" />
+            <span className="hidden sm:inline">Idea</span>
+          </button>
+
+          <span className="hidden md:inline text-sky-200 pl-2 border-l border-white/15">
+            {session.user.email}
+          </span>
+
+          <button
+            type="button"
+            onClick={() => supabase.auth.signOut()}
+            className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 bg-white/10 hover:bg-white/20 rounded-lg transition-colors"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Salir</span>
           </button>
         </div>
       </header>
