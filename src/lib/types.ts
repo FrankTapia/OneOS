@@ -8,6 +8,7 @@ export interface Client {
   country: string;
   ruc: string;
   status: 'active' | 'inactive';
+  is_iva_exempt?: boolean;
   notes: string | null;
   created_at?: string;
 }
