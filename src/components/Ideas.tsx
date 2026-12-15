@@ -2,12 +2,12 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { supabase } from '../lib/supabase';
 import { fmtDateTime } from '../lib/format';
 import Modal from './Modal';
-import { Plus, Lightbulb, Check, X, RotateCcw, ChevronLeft, ChevronRight, Map as MapIcon } from 'lucide-react';
+import { Plus, Lightbulb, Check, X, RotateCcw, ChevronLeft, ChevronRight, ListChecks, Pencil } from 'lucide-react';
 
 type Kind = 'mejora' | 'error' | 'funcion';
 type Frequency = 'diaria' | 'semanal' | 'ocasional';
 type IdeaStatus = 'borrador' | 'aprobada' | 'rechazada';
-type RoadmapStatus = 'planificada' | 'en_desarrollo' | 'hecha';
+type TrackingStatus = 'por_iniciar' | 'en_progreso' | 'implementada';
 
 interface Idea {
   id: string;
@@ -18,7 +18,7 @@ interface Idea {
   kind: Kind;
   frequency: Frequency | null;
   status: IdeaStatus;
-  roadmap_status: RoadmapStatus | null;
+  roadmap_status: TrackingStatus | null;
   rejection_reason: string | null;
   author_id: string | null;
   author_email: string;
@@ -47,17 +47,27 @@ const STATUS_COLOR: Record<IdeaStatus, string> = {
   aprobada: 'text-emerald-700',
   rechazada: 'text-slate-400',
 };
-const ROADMAP_STEPS: RoadmapStatus[] = ['planificada', 'en_desarrollo', 'hecha'];
-const ROADMAP_LABELS: Record<RoadmapStatus, string> = {
-  planificada: 'Planificada',
-  en_desarrollo: 'En desarrollo',
-  hecha: 'Hecha',
+
+const TRACKING_STEPS: TrackingStatus[] = ['por_iniciar', 'en_progreso', 'implementada'];
+const TRACKING_LABELS: Record<TrackingStatus, string> = {
+  por_iniciar: 'Por iniciar',
+  en_progreso: 'En progreso',
+  implementada: 'Implementada',
 };
-const ROADMAP_HEAD: Record<RoadmapStatus, string> = {
-  planificada: 'border-sky-300',
-  en_desarrollo: 'border-amber-300',
-  hecha: 'border-emerald-300',
+const TRACKING_HEAD: Record<TrackingStatus, string> = {
+  por_iniciar: 'border-sky-300',
+  en_progreso: 'border-amber-300',
+  implementada: 'border-emerald-300',
 };
+
+function normalizeTracking(val: string | null): TrackingStatus | null {
+  if (!val) return null;
+  if (val === 'planificada') return 'por_iniciar';
+  if (val === 'en_desarrollo') return 'en_progreso';
+  if (val === 'hecha') return 'implementada';
+  if (val === 'por_iniciar' || val === 'en_progreso' || val === 'implementada') return val;
+  return 'por_iniciar';
+}
 
 interface IdeasProps {
   isAdmin: boolean;
@@ -69,12 +79,13 @@ export default function Ideas({ isAdmin, userId, openNewToken }: IdeasProps) {
   const [ideas, setIdeas] = useState<Idea[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [tab, setTab] = useState<'ideas' | 'roadmap'>('ideas');
+  const [tab, setTab] = useState<'ideas' | 'seguimiento'>('ideas');
   const [statusFilter, setStatusFilter] = useState<'todas' | IdeaStatus>('todas');
   const [moduleFilter, setModuleFilter] = useState('todos');
   const [onlyMine, setOnlyMine] = useState(false);
 
   const [formOpen, setFormOpen] = useState(false);
+  const [editingIdea, setEditingIdea] = useState<Idea | null>(null);
   const [fTitle, setFTitle] = useState('');
   const [fModule, setFModule] = useState('general');
   const [fKind, setFKind] = useState<Kind>('mejora');
@@ -88,7 +99,14 @@ export default function Ideas({ isAdmin, userId, openNewToken }: IdeasProps) {
   async function loadIdeas() {
     const { data, error } = await supabase.from('ideas').select('*').order('created_at', { ascending: false });
     if (error) setErrorMsg(error.message);
-    else setIdeas((data || []) as Idea[]);
+    else {
+      setIdeas(
+        ((data || []) as any[]).map((row) => ({
+          ...row,
+          roadmap_status: normalizeTracking(row.roadmap_status),
+        })) as Idea[]
+      );
+    }
     setLoading(false);
   }
 
@@ -100,30 +118,48 @@ export default function Ideas({ isAdmin, userId, openNewToken }: IdeasProps) {
     if (openNewToken) openForm();
   }, [openNewToken]);
 
-  function openForm() {
+  function openForm(idea?: Idea) {
     setErrorMsg(null);
-    setFTitle('');
-    setFModule('general');
-    setFKind('mejora');
-    setFProblem('');
-    setFProposal('');
+    setEditingIdea(idea || null);
+    setFTitle(idea?.title || '');
+    setFModule(idea?.module || 'general');
+    setFKind(idea?.kind || 'mejora');
+    setFProblem(idea?.problem || '');
+    setFProposal(idea?.proposal || '');
     setFormOpen(true);
   }
+
+  const canEditIdea = (idea: Idea) => isAdmin || (idea.author_id === userId && idea.status === 'borrador');
 
   async function saveIdea(e: FormEvent) {
     e.preventDefault();
     setErrorMsg(null);
-    setSaving(true);
-    const { error } = await supabase.from('ideas').insert({
+    const payload = {
       title: fTitle.trim(),
       module: fModule,
       kind: fKind,
       problem: fProblem.trim(),
       proposal: fProposal.trim(),
-    });
-    setSaving(false);
-    if (error) return setErrorMsg(error.message);
+    };
+    setSaving(true);
+    if (editingIdea) {
+      const { data, error } = await supabase
+        .from('ideas')
+        .update(payload)
+        .eq('id', editingIdea.id)
+        .select('id');
+      setSaving(false);
+      if (error) return setErrorMsg(error.message);
+      if (!data || data.length === 0) {
+        return setErrorMsg('No tienes permiso para editar esta idea.');
+      }
+    } else {
+      const { error } = await supabase.from('ideas').insert(payload);
+      setSaving(false);
+      if (error) return setErrorMsg(error.message);
+    }
     setFormOpen(false);
+    setEditingIdea(null);
     await loadIdeas();
   }
 
@@ -143,7 +179,7 @@ export default function Ideas({ isAdmin, userId, openNewToken }: IdeasProps) {
   }
 
   const approve = (idea: Idea) =>
-    updateIdea(idea.id, { status: 'aprobada', roadmap_status: 'planificada', rejection_reason: null });
+    updateIdea(idea.id, { status: 'aprobada', roadmap_status: 'por_iniciar', rejection_reason: null });
   const reopen = (idea: Idea) =>
     updateIdea(idea.id, { status: 'borrador', roadmap_status: null, rejection_reason: null });
 
@@ -161,9 +197,9 @@ export default function Ideas({ isAdmin, userId, openNewToken }: IdeasProps) {
     }
   }
 
-  function moveRoadmap(idea: Idea, dir: -1 | 1) {
+  function moveTracking(idea: Idea, dir: -1 | 1) {
     if (!idea.roadmap_status) return;
-    const next = ROADMAP_STEPS[ROADMAP_STEPS.indexOf(idea.roadmap_status) + dir];
+    const next = TRACKING_STEPS[TRACKING_STEPS.indexOf(idea.roadmap_status) + dir];
     if (next) updateIdea(idea.id, { roadmap_status: next });
   }
 
@@ -183,11 +219,11 @@ export default function Ideas({ isAdmin, userId, openNewToken }: IdeasProps) {
     <div className="space-y-4">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <h1 className="text-2xl font-bold text-mcqc-dark flex items-center gap-2">
-          <Lightbulb className="w-6 h-6 text-amber-500" /> Ideas y roadmap
+          <Lightbulb className="w-6 h-6 text-amber-500" /> Ideas y seguimiento
         </h1>
         <button
           type="button"
-          onClick={openForm}
+          onClick={() => openForm()}
           className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-mcqc-petrol text-white rounded-lg hover:bg-mcqc-dark self-start whitespace-nowrap shrink-0"
         >
           <Plus className="w-4 h-4" /> Proponer idea
@@ -204,7 +240,7 @@ export default function Ideas({ isAdmin, userId, openNewToken }: IdeasProps) {
       <div className="flex gap-2 border-b border-slate-200">
         {([
           ['ideas', 'Ideas', Lightbulb],
-          ['roadmap', 'Roadmap', MapIcon],
+          ['seguimiento', 'Seguimiento', ListChecks],
         ] as const).map(([id, label, Icon]) => (
           <button
             key={id}
@@ -251,8 +287,21 @@ export default function Ideas({ isAdmin, userId, openNewToken }: IdeasProps) {
                       <span> · {MODULE_LABELS[idea.module] || idea.module}</span>
                       <span> · </span>
                       <span className={`font-semibold ${STATUS_COLOR[idea.status]}`}>{STATUS_LABELS[idea.status]}</span>
+                      {idea.status === 'aprobada' && idea.roadmap_status && (
+                        <span> · {TRACKING_LABELS[idea.roadmap_status]}</span>
+                      )}
                     </p>
                   </div>
+                  {canEditIdea(idea) && (
+                    <button
+                      type="button"
+                      onClick={() => openForm(idea)}
+                      className="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg shrink-0"
+                      title="Editar idea"
+                    >
+                      <Pencil className="w-4 h-4" />
+                    </button>
+                  )}
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-sm text-slate-600">
                   <div>
@@ -301,25 +350,37 @@ export default function Ideas({ isAdmin, userId, openNewToken }: IdeasProps) {
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {ROADMAP_STEPS.map((step) => {
+          {TRACKING_STEPS.map((step) => {
             const items = ideas.filter((i) => i.status === 'aprobada' && i.roadmap_status === step);
             return (
               <div key={step} className="space-y-3">
-                <div className={`flex items-center justify-between pb-2 border-b-2 ${ROADMAP_HEAD[step]}`}>
-                  <h3 className="text-sm font-bold text-mcqc-dark">{ROADMAP_LABELS[step]}</h3>
+                <div className={`flex items-center justify-between pb-2 border-b-2 ${TRACKING_HEAD[step]}`}>
+                  <h3 className="text-sm font-bold text-mcqc-dark">{TRACKING_LABELS[step]}</h3>
                   <span className="text-xs font-mono text-slate-500">{items.length}</span>
                 </div>
                 {items.map((idea) => (
                   <div key={idea.id} className="bg-white p-3 rounded-xl border border-slate-200 space-y-2">
-                    <p className="text-sm font-semibold text-mcqc-dark">{idea.title}</p>
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="text-sm font-semibold text-mcqc-dark">{idea.title}</p>
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => openForm(idea)}
+                          className="p-1 text-slate-400 hover:text-mcqc-dark hover:bg-slate-100 rounded shrink-0"
+                          title="Editar idea"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                     <p className="text-xs text-slate-500">{KIND_LABELS[idea.kind]} · {MODULE_LABELS[idea.module] || idea.module}</p>
                     <p className="text-xs text-slate-600 line-clamp-3">{idea.proposal}</p>
                     {isAdmin && (
                       <div className="flex justify-between pt-1">
-                        <button type="button" disabled={step === 'planificada'} onClick={() => moveRoadmap(idea, -1)} className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 disabled:opacity-30">
+                        <button type="button" disabled={step === 'por_iniciar'} onClick={() => moveTracking(idea, -1)} className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 disabled:opacity-30">
                           <ChevronLeft className="w-4 h-4" />
                         </button>
-                        <button type="button" disabled={step === 'hecha'} onClick={() => moveRoadmap(idea, 1)} className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 disabled:opacity-30">
+                        <button type="button" disabled={step === 'implementada'} onClick={() => moveTracking(idea, 1)} className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 disabled:opacity-30">
                           <ChevronRight className="w-4 h-4" />
                         </button>
                       </div>
@@ -335,7 +396,7 @@ export default function Ideas({ isAdmin, userId, openNewToken }: IdeasProps) {
         </div>
       )}
 
-      <Modal open={formOpen} onClose={() => setFormOpen(false)} title="Proponer idea" maxWidth="lg">
+      <Modal open={formOpen} onClose={() => setFormOpen(false)} title={editingIdea ? 'Editar idea' : 'Proponer idea'} maxWidth="lg">
         <form onSubmit={saveIdea} className="space-y-3">
           {errorMsg && <div className="p-3 text-sm bg-rose-50 text-rose-700 border border-rose-200 rounded-lg">{errorMsg}</div>}
           <input required maxLength={120} placeholder="Título corto *" value={fTitle} onChange={(e) => setFTitle(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg" />
@@ -352,7 +413,7 @@ export default function Ideas({ isAdmin, userId, openNewToken }: IdeasProps) {
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setFormOpen(false)} className="px-4 py-2 text-sm bg-slate-100 rounded-lg">Cancelar</button>
             <button type="submit" disabled={saving} className="px-4 py-2 text-sm font-medium bg-mcqc-petrol text-white rounded-lg disabled:opacity-60">
-              {saving ? 'Guardando...' : 'Enviar idea'}
+              {saving ? 'Guardando...' : editingIdea ? 'Guardar cambios' : 'Enviar idea'}
             </button>
           </div>
         </form>
