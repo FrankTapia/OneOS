@@ -6,6 +6,7 @@ import { FALLBACK_VOID_REASONS, type AppSettings } from '../lib/settings';
 import type { Company, ServiceItem, VoidReasonItem } from '../lib/types';
 import DateInput from './DateInput';
 import AmountInput, { type Currency } from './AmountInput';
+import ClientSearchInput from './ClientSearchInput';
 import Modal from './Modal';
 import { Ban, Check, Download, Pencil, Plus, RotateCcw, Search } from 'lucide-react';
 
@@ -81,6 +82,16 @@ const noEnter = (e: KeyboardEvent<HTMLElement>) => {
   if (e.key === 'Enter') e.preventDefault();
 };
 
+function compareInvoiceNumberDesc(a: string, b: string): number {
+  const na = a.trim();
+  const nb = b.trim();
+  if (/^\d+$/.test(na) && /^\d+$/.test(nb)) {
+    const diff = Number(nb) - Number(na);
+    if (diff !== 0) return diff;
+  }
+  return nb.localeCompare(na, undefined, { numeric: true, sensitivity: 'base' });
+}
+
 function nextInvoiceNumber(list: Invoice[], comp: Company): string {
   const digits = comp === 'MC' ? 4 : 3;
   let max = 0;
@@ -140,7 +151,6 @@ export default function Invoices({
   const [pageError, setPageError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
 
-  // Modal factura emitida (o reapertura de anulada por admin)
   const [modal, setModal] = useState(false);
   const [editing, setEditing] = useState<Invoice | null>(null);
   const [form, setForm] = useState<FormState>(emptyForm());
@@ -148,13 +158,11 @@ export default function Invoices({
   const [saving, setSaving] = useState(false);
   const numberEdited = useRef(false);
 
-  // Alta rápida de servicio al catálogo desde factura
   const [servicePanel, setServicePanel] = useState(false);
   const [nsName, setNsName] = useState('');
   const [miniError, setMiniError] = useState<string | null>(null);
   const [miniSaving, setMiniSaving] = useState(false);
 
-  // Modal anulación (anular existente o registrar número anulado)
   const [voidModal, setVoidModal] = useState(false);
   const [voidTarget, setVoidTarget] = useState<Invoice | null>(null);
   const [voidNumber, setVoidNumber] = useState('');
@@ -209,18 +217,24 @@ export default function Invoices({
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return invoices.filter((i) => {
-      if (i.company !== company) return false;
-      if (statusFilter !== 'todas' && i.status !== statusFilter) return false;
-      if (!q) return true;
-      return (
-        i.invoice_number.toLowerCase().includes(q) ||
-        (i.legal_name || '').toLowerCase().includes(q) ||
-        (i.ruc || '').toLowerCase().includes(q) ||
-        (i.concept || '').toLowerCase().includes(q) ||
-        (i.void_reason || '').toLowerCase().includes(q)
-      );
-    });
+    return invoices
+      .filter((i) => {
+        if (i.company !== company) return false;
+        if (statusFilter !== 'todas' && i.status !== statusFilter) return false;
+        if (!q) return true;
+        return (
+          i.invoice_number.toLowerCase().includes(q) ||
+          (i.legal_name || '').toLowerCase().includes(q) ||
+          (i.ruc || '').toLowerCase().includes(q) ||
+          (i.concept || '').toLowerCase().includes(q) ||
+          (i.void_reason || '').toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        const numCmp = compareInvoiceNumberDesc(a.invoice_number, b.invoice_number);
+        if (numCmp !== 0) return numCmp;
+        return b.invoice_date.localeCompare(a.invoice_date);
+      });
   }, [invoices, company, statusFilter, search]);
 
   const emittedFiltered = filtered.filter((i) => i.status === 'emitida');
@@ -531,7 +545,7 @@ export default function Invoices({
         <div>
           <h1 className="text-2xl font-bold text-mcqc-dark">Facturación</h1>
           <p className="text-sm text-slate-500">
-            TC C$ {settings.exchangeRate} · IVA {fmtPercent(settings.ivaRate)} % · permite emitir y registrar números anulados para reporte.
+            TC C$ {settings.exchangeRate} · IVA {fmtPercent(settings.ivaRate)} % · orden descendente por número de factura.
           </p>
         </div>
         <div className="flex flex-wrap gap-2 self-start shrink-0">
@@ -615,99 +629,161 @@ export default function Invoices({
         {voidedCount > 0 && <span className="text-rose-700">· {voidedCount} anuladas</span>}
       </div>
 
-      <div className="space-y-3">
-        {filtered.map((i) => (
-          <div key={i.id} className="bg-white p-4 rounded-xl border border-slate-200 space-y-3">
-            <div className="flex justify-between items-start gap-3">
-              <div className="min-w-0">
-                <p className="font-semibold text-mcqc-dark flex flex-wrap items-center gap-2">
-                  <span className="font-mono">Factura {i.invoice_number}</span>
-                  <span className="text-xs font-normal text-slate-500">
-                    · {i.status === 'anulada' ? `Anulada el ${fmtDate(i.voided_date || i.invoice_date)}` : fmtDate(i.invoice_date)}
-                  </span>
-                  {i.status === 'emitida' && i.iva_rate === 0 && (
-                    <span className="text-[11px] font-medium text-amber-700">
-                      · Exonerada (IVA 0 %)
-                    </span>
-                  )}
-                </p>
-                {i.status === 'anulada' ? (
-                  <p className="text-sm font-medium text-rose-700 mt-0.5">
-                    ANULADA — {i.void_reason || 'Sin comentario'}
-                  </p>
-                ) : (
-                  <>
-                    <p className="text-sm text-slate-700">{i.legal_name}</p>
-                    <p className="text-xs text-slate-500 font-mono">RUC: {i.ruc}</p>
-                  </>
-                )}
-              </div>
-              {i.status === 'emitida' ? (
-                <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => openVoidModal(i)}
-                    className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg"
-                    title="Anular factura"
-                  >
-                    <Ban className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openForm(i)}
-                    className="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg"
-                    title="Editar"
-                  >
-                    <Pencil className="w-4 h-4" />
-                  </button>
-                </div>
-              ) : (
-                isAdmin && (
-                  <button
-                    type="button"
-                    onClick={() => openForm(i)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-slate-100 hover:bg-slate-200 text-mcqc-dark rounded-lg shrink-0 whitespace-nowrap"
-                    title="Reabrir y volver a editar (solo administrador)"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" /> Reabrir factura
-                  </button>
-                )
-              )}
-            </div>
+      {/* Vista simplificada en tabla compacta */}
+      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+        <div className="hidden md:grid md:grid-cols-[90px_84px_1fr_110px_100px_132px_76px] gap-3 px-4 py-2.5 bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+          <span>N.º</span>
+          <span>Fecha</span>
+          <span>Cliente / Concepto</span>
+          <span className="text-right">Subtotal</span>
+          <span className="text-right">IVA</span>
+          <span className="text-right">Total</span>
+          <span className="text-right">Acciones</span>
+        </div>
 
-            {i.status === 'emitida' && (
-              <>
-                <p className="text-sm text-slate-600 whitespace-pre-line">{i.concept}</p>
-                <div className="grid grid-cols-3 gap-2 text-sm bg-slate-50 rounded-lg p-3 font-mono tabular-nums">
-                  <div>
-                    <p className="text-[11px] font-sans text-slate-400">Subtotal</p>
-                    <p className="font-medium">{nio(i.subtotal_nio)}</p>
+        <div className="divide-y divide-slate-100">
+          {filtered.map((i) => {
+            const isVoid = i.status === 'anulada';
+            const displayDate = fmtDate(isVoid ? i.voided_date || i.invoice_date : i.invoice_date);
+            return (
+              <div key={i.id} className="hover:bg-slate-50/70 transition-colors">
+                {/* Escritorio */}
+                <div className="hidden md:grid md:grid-cols-[90px_84px_1fr_110px_100px_132px_76px] gap-3 px-4 py-2.5 items-center text-sm">
+                  <div className="min-w-0">
+                    <span className={`font-mono font-semibold ${isVoid ? 'text-rose-700 line-through' : 'text-mcqc-dark'}`}>
+                      {i.invoice_number}
+                    </span>
+                    {!isVoid && i.iva_rate === 0 && (
+                      <p className="text-[10px] font-medium text-amber-700 leading-tight">Exonerada</p>
+                    )}
                   </div>
-                  <div>
-                    <p className="text-[11px] font-sans text-slate-400">
-                      IVA {fmtPercent(i.iva_rate)} %{i.iva_nio_override != null ? ' (manual)' : ''}
-                    </p>
-                    <p className="font-medium">{nio(i.iva_nio)}</p>
+
+                  <span className="text-xs text-slate-500 font-mono tabular-nums">{displayDate}</span>
+
+                  <div className="min-w-0">
+                    {isVoid ? (
+                      <p className="text-xs font-medium text-rose-700 truncate">
+                        ANULADA — {i.void_reason || 'Sin motivo'}
+                      </p>
+                    ) : (
+                      <>
+                        <p className="font-medium text-mcqc-dark truncate">{i.legal_name}</p>
+                        {i.concept && <p className="text-xs text-slate-500 truncate">{i.concept}</p>}
+                      </>
+                    )}
                   </div>
-                  <div>
-                    <p className="text-[11px] font-sans text-slate-400">Total</p>
-                    <p className="font-bold text-mcqc-dark">{nio(i.total_nio)}</p>
+
+                  <span className="text-right font-mono text-xs text-slate-600 tabular-nums">
+                    {isVoid ? '—' : nio(i.subtotal_nio)}
+                  </span>
+
+                  <span className="text-right font-mono text-xs text-slate-600 tabular-nums">
+                    {isVoid ? '—' : nio(i.iva_nio)}
+                  </span>
+
+                  <div className="text-right font-mono tabular-nums">
+                    {isVoid ? (
+                      <span className="text-xs text-slate-400">—</span>
+                    ) : (
+                      <>
+                        <p className="text-sm font-semibold text-mcqc-dark leading-tight">{nio(i.total_nio)}</p>
+                        <p className="text-[11px] text-slate-400 leading-tight">{usd(i.total_usd)}</p>
+                      </>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-end gap-1">
+                    {!isVoid ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => openVoidModal(i)}
+                          className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg"
+                          title="Anular factura"
+                        >
+                          <Ban className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openForm(i)}
+                          className="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg"
+                          title="Editar"
+                        >
+                          <Pencil className="w-4 h-4" />
+                        </button>
+                      </>
+                    ) : (
+                      isAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => openForm(i)}
+                          className="p-1.5 text-mcqc-petrol hover:bg-slate-100 rounded-lg"
+                          title="Reabrir factura (solo administrador)"
+                        >
+                          <RotateCcw className="w-4 h-4" />
+                        </button>
+                      )
+                    )}
                   </div>
                 </div>
-                <div className="grid grid-cols-3 gap-2 text-xs text-slate-500 px-3 font-mono tabular-nums">
-                  <p>{usd(i.subtotal_usd)}</p>
-                  <p>{usd(i.iva_usd)}</p>
-                  <p className="font-semibold text-slate-600">{usd(i.total_usd)}</p>
+
+                {/* Móvil */}
+                <div className="md:hidden p-3.5 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-sm min-w-0">
+                      <span className={`font-mono font-semibold ${isVoid ? 'text-rose-700 line-through' : 'text-mcqc-dark'}`}>
+                        #{i.invoice_number}
+                      </span>
+                      <span className="text-xs text-slate-500 font-mono tabular-nums">{displayDate}</span>
+                      {!isVoid && i.iva_rate === 0 && (
+                        <span className="text-[11px] font-medium text-amber-700">· Exonerada</span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {!isVoid ? (
+                        <>
+                          <button type="button" onClick={() => openVoidModal(i)} className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg" title="Anular">
+                            <Ban className="w-4 h-4" />
+                          </button>
+                          <button type="button" onClick={() => openForm(i)} className="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg" title="Editar">
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                        </>
+                      ) : (
+                        isAdmin && (
+                          <button type="button" onClick={() => openForm(i)} className="p-1.5 text-mcqc-petrol hover:bg-slate-100 rounded-lg" title="Reabrir">
+                            <RotateCcw className="w-4 h-4" />
+                          </button>
+                        )
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-3">
+                    <div className="min-w-0">
+                      {isVoid ? (
+                        <p className="text-xs font-medium text-rose-700 truncate">ANULADA — {i.void_reason || 'Sin motivo'}</p>
+                      ) : (
+                        <>
+                          <p className="text-sm font-medium text-mcqc-dark truncate">{i.legal_name}</p>
+                          {i.concept && <p className="text-xs text-slate-500 truncate">{i.concept}</p>}
+                        </>
+                      )}
+                    </div>
+                    {!isVoid && (
+                      <div className="text-right font-mono tabular-nums shrink-0">
+                        <p className="text-sm font-bold text-mcqc-dark">{nio(i.total_nio)}</p>
+                        <p className="text-[11px] text-slate-400">{usd(i.total_usd)}</p>
+                      </div>
+                    )}
+                  </div>
                 </div>
-              </>
-            )}
-          </div>
-        ))}
-        {filtered.length === 0 && (
-          <p className="text-sm text-slate-500 bg-white p-8 rounded-xl border border-slate-200 text-center">
-            No hay facturas en esta vista.
-          </p>
-        )}
+              </div>
+            );
+          })}
+          {filtered.length === 0 && (
+            <p className="text-sm text-slate-500 p-8 text-center">No hay facturas en esta vista.</p>
+          )}
+        </div>
       </div>
 
       <Modal
@@ -771,17 +847,17 @@ export default function Invoices({
             </label>
           </div>
 
-          <label className="block text-xs text-slate-500">
-            Cliente (rellena país, RUC, razón social y exoneración de IVA)
-            <select value={form.client_id} onChange={(e) => pickClient(e.target.value)} className={`mt-0.5 ${inputCls} bg-white text-slate-800`}>
-              <option value="">— Escribir los datos a mano —</option>
-              {clients.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.legal_name}{c.is_iva_exempt ? ' (Exonerado IVA)' : ''}
-                </option>
-              ))}
-            </select>
-          </label>
+          <div>
+            <label className="block text-xs text-slate-500 mb-1">
+              Cliente (rellena país, RUC, razón social y exoneración de IVA)
+            </label>
+            <ClientSearchInput
+              clients={clients}
+              value={form.client_id}
+              onChange={pickClient}
+              placeholder="Buscar cliente por nombre o RUC (o deja vacío)..."
+            />
+          </div>
 
           <div className="grid grid-cols-2 gap-2">
             <select
@@ -799,222 +875,4 @@ export default function Invoices({
               placeholder={form.country === 'NI' ? 'RUC (14 chars) *' : 'RUC / ID fiscal *'}
               value={form.ruc}
               maxLength={form.country === 'NI' ? 14 : 40}
-              onChange={(e) => setField('ruc', formatRucInput(e.target.value, form.country))}
-              className={`${inputCls} font-mono`}
-            />
-          </div>
-
-          <input required placeholder="Razón social *" value={form.legal_name} onChange={(e) => setField('legal_name', e.target.value)} className={inputCls} />
-
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <span className="text-xs font-medium text-slate-700">Producto / Servicio (catálogo) *</span>
-              <button
-                type="button"
-                onClick={() => {
-                  setMiniError(null);
-                  setServicePanel((v) => !v);
-                }}
-                className="text-xs text-mcqc-petrol hover:underline"
-              >
-                {servicePanel ? 'Cancelar' : '+ Agregar al catálogo'}
-              </button>
-            </div>
-            <select
-              required
-              value={form.service_id}
-              onChange={(e) => {
-                const id = e.target.value;
-                setForm((f) => {
-                  const prevName = f.service_id ? serviceName.get(f.service_id) || '' : '';
-                  const nextName = id ? serviceName.get(id) || '' : '';
-                  const shouldSync = !f.concept.trim() || f.concept.trim() === prevName;
-                  return {
-                    ...f,
-                    service_id: id,
-                    concept: shouldSync ? nextName : f.concept,
-                  };
-                });
-              }}
-              className={`${inputCls} bg-white`}
-            >
-              <option value="">— Selecciona un servicio del catálogo —</option>
-              {activeServices.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-            </select>
-          </div>
-
-          {servicePanel && (
-            <div onKeyDown={noEnter} className="p-3 rounded-lg border border-slate-200 bg-slate-50 space-y-2">
-              <p className="text-xs font-semibold text-mcqc-dark">Nuevo servicio al catálogo</p>
-              {miniError && <p className="text-xs text-rose-700">{miniError}</p>}
-              <div className="flex gap-2">
-                <input
-                  placeholder="Ej. Auditoría FSSC 22000"
-                  value={nsName}
-                  onChange={(e) => setNsName(e.target.value)}
-                  className={inputCls}
-                />
-                <button
-                  type="button"
-                  disabled={miniSaving}
-                  onClick={saveNewService}
-                  className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium bg-mcqc-petrol text-white rounded-lg shrink-0"
-                >
-                  <Check className="w-3.5 h-3.5" /> Agregar
-                </button>
-              </div>
-            </div>
-          )}
-
-          <textarea
-            rows={2}
-            placeholder="Concepto / detalle adicional (opcional)"
-            value={form.concept}
-            onChange={(e) => setField('concept', e.target.value)}
-            className={inputCls}
-          />
-
-          <div className="space-y-1.5">
-            <label className="flex items-center gap-2 text-sm text-slate-700">
-              <input
-                type="checkbox"
-                checked={form.iva_exempt}
-                onChange={(e) => {
-                  const checked = e.target.checked;
-                  setForm((f) => ({
-                    ...f,
-                    iva_exempt: checked,
-                    iva_override: checked ? '' : f.iva_override,
-                  }));
-                }}
-              />
-              Factura exonerada de IVA (IVA 0 %)
-            </label>
-            {selectedClient?.is_iva_exempt && (
-              <p className="text-xs text-amber-700">
-                Este cliente está configurado como exonerado de IVA en su perfil.
-              </p>
-            )}
-          </div>
-
-          <AmountInput
-            required
-            value={form.subtotal}
-            currency={form.currency}
-            rate={previewRate}
-            nioRounding="nearest"
-            onChange={(value, currency) => setForm((f) => ({ ...f, subtotal: value, currency }))}
-          />
-
-          {!form.iva_exempt && (
-            <div>
-              <label className="block text-xs text-slate-500 mb-1">
-                IVA manual en C$ (opcional — dejar vacío para cálculo automático del {fmtPercent(previewIva)} %)
-              </label>
-              <input
-                type="number"
-                step="0.01"
-                min="0"
-                placeholder="Automático"
-                value={form.iva_override}
-                onChange={(e) => setField('iva_override', e.target.value)}
-                className={`${inputCls} font-mono`}
-              />
-            </div>
-          )}
-
-          <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2 text-sm font-mono tabular-nums">
-            <div className="grid grid-cols-3 gap-2">
-              <div>
-                <p className="text-[11px] font-sans text-slate-400">Subtotal</p>
-                <p className="font-medium">{nio(pv.subtotal)}</p>
-              </div>
-              <div>
-                <p className="text-[11px] font-sans text-slate-400">
-                  IVA {fmtPercent(previewIva)} %{previewIvaOverride !== null ? ' (manual)' : ''}
-                </p>
-                <p className="font-medium">{nio(pv.iva)}</p>
-              </div>
-              <div>
-                <p className="text-[11px] font-sans text-slate-400">Total</p>
-                <p className="font-bold text-mcqc-dark">{nio(pv.total)}</p>
-              </div>
-            </div>
-            <div className="grid grid-cols-3 gap-2 text-xs text-slate-500 border-t border-slate-200 pt-2">
-              <p>{usd(pv.subtotalUsd)}</p>
-              <p>{usd(pv.ivaUsd)}</p>
-              <p className="font-semibold text-slate-600">{usd(pv.totalUsd)}</p>
-            </div>
-          </div>
-
-          {formError && <div className="p-3 text-sm bg-rose-50 text-rose-700 border border-rose-200 rounded-lg">{formError}</div>}
-
-          <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={() => setModal(false)} className="px-4 py-2 text-sm bg-slate-100 rounded-lg">Cancelar</button>
-            <button type="submit" disabled={saving} className="px-4 py-2 text-sm font-medium bg-mcqc-petrol text-white rounded-lg disabled:opacity-60">
-              {saving ? 'Guardando...' : editing?.status === 'anulada' ? 'Reabrir y emitir' : 'Guardar'}
-            </button>
-          </div>
-        </form>
-      </Modal>
-
-      <Modal open={voidModal} onClose={() => setVoidModal(false)} title={voidTarget ? `Anular Factura ${voidTarget.invoice_number}` : `Registrar factura anulada · ${company}`}>
-        <form onSubmit={saveVoid} className="space-y-3">
-          {voidError && <div className="p-3 text-sm bg-rose-50 text-rose-700 border border-rose-200 rounded-lg">{voidError}</div>}
-          <p className="text-xs text-slate-500">
-            El número quedará bloqueado para que no se reutilice. Se limpiarán los datos de cliente y montos, conservando únicamente el número, fecha y motivo para reporte.
-          </p>
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">Número de factura *</label>
-            <input
-              required
-              readOnly={Boolean(voidTarget)}
-              value={voidNumber}
-              onChange={(e) => setVoidNumber(e.target.value)}
-              placeholder={suggestedNumber}
-              className={`${inputCls} font-mono ${voidTarget ? 'bg-slate-50 text-slate-500' : ''}`}
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">Fecha de anulación *</label>
-            <DateInput required value={voidDate} onChange={setVoidDate} className={inputCls} />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">Motivo de anulación *</label>
-            <select
-              required
-              value={voidReasonChoice}
-              onChange={(e) => setVoidReasonChoice(e.target.value)}
-              className={`${inputCls} bg-white`}
-            >
-              {activeVoidReasons.map((vr) => (
-                <option key={vr.id} value={vr.label}>{vr.label}</option>
-              ))}
-              <option value="__otro__">Otro (especificar)</option>
-            </select>
-          </div>
-          {voidReasonChoice === '__otro__' && (
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Especifica el motivo *</label>
-              <textarea
-                required
-                rows={2}
-                value={voidReasonCustom}
-                onChange={(e) => setVoidReasonCustom(e.target.value)}
-                placeholder="Describe el motivo de la anulación..."
-                className={inputCls}
-              />
-            </div>
-          )}
-          {voidError && <div className="p-3 text-sm bg-rose-50 text-rose-700 border border-rose-200 rounded-lg">{voidError}</div>}
-          <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={() => setVoidModal(false)} className="px-4 py-2 text-sm bg-slate-100 rounded-lg">Cancelar</button>
-            <button type="submit" disabled={voidSaving} className="px-4 py-2 text-sm font-medium bg-rose-600 text-white rounded-lg hover:bg-rose-700 disabled:opacity-60">
-              {voidSaving ? 'Anulando...' : 'Confirmar anulación'}
-            </button>
-          </div>
-        </form>
-      </Modal>
-    </div>
-  );
-}
+              onChange={(e) => setField
