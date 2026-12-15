@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { supabase } from '../lib/supabase';
 import { fmtDateTime } from '../lib/format';
-import { useEscape } from '../lib/useEscape';
+import Modal from './Modal';
 import { Plus, Lightbulb, Check, X, RotateCcw, ChevronLeft, ChevronRight, Map as MapIcon } from 'lucide-react';
 
-// Las claves deben coincidir con las restricciones de la tabla ideas.
 type Kind = 'mejora' | 'error' | 'funcion';
 type Frequency = 'diaria' | 'semanal' | 'ocasional';
 type IdeaStatus = 'borrador' | 'aprobada' | 'rechazada';
@@ -31,38 +30,23 @@ const MODULE_LABELS: Record<string, string> = {
   dashboard: 'Dashboard',
   clientes: 'Clientes',
   contactos: 'Contactos',
+  prospectos: 'Prospectos',
   ofertas: 'Ofertas',
-  operaciones: 'Operaciones',
+  operaciones: 'Proyectos',
   certificados: 'Certificados',
   facturacion: 'Facturación',
+  improve: 'Improve',
   administracion: 'Administración',
   general: 'General',
 };
 
 const KIND_LABELS: Record<Kind, string> = { mejora: 'Mejora', error: 'Error', funcion: 'Función nueva' };
-const KIND_STYLES: Record<Kind, string> = {
-  mejora: 'bg-sky-50 text-sky-700',
-  error: 'bg-rose-50 text-rose-700',
-  funcion: 'bg-violet-50 text-violet-700',
+const STATUS_LABELS: Record<IdeaStatus, string> = { borrador: 'Por revisar', aprobada: 'Aprobada', rechazada: 'Rechazada' };
+const STATUS_COLOR: Record<IdeaStatus, string> = {
+  borrador: 'text-amber-700',
+  aprobada: 'text-emerald-700',
+  rechazada: 'text-slate-400',
 };
-
-const FREQUENCY_LABELS: Record<Frequency, string> = {
-  diaria: 'Todos los días',
-  semanal: 'Cada semana',
-  ocasional: 'De vez en cuando',
-};
-
-const STATUS_LABELS: Record<IdeaStatus, string> = {
-  borrador: 'Por revisar',
-  aprobada: 'Aprobada',
-  rechazada: 'Rechazada',
-};
-const STATUS_STYLES: Record<IdeaStatus, string> = {
-  borrador: 'bg-amber-50 text-amber-700',
-  aprobada: 'bg-emerald-50 text-emerald-700',
-  rechazada: 'bg-slate-100 text-slate-600',
-};
-
 const ROADMAP_STEPS: RoadmapStatus[] = ['planificada', 'en_desarrollo', 'hecha'];
 const ROADMAP_LABELS: Record<RoadmapStatus, string> = {
   planificada: 'Planificada',
@@ -75,34 +59,21 @@ const ROADMAP_HEAD: Record<RoadmapStatus, string> = {
   hecha: 'border-emerald-300',
 };
 
-function IdeaTags({ idea }: { idea: Idea }) {
-  return (
-    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-      <span className={`px-2 py-0.5 rounded-full ${KIND_STYLES[idea.kind]}`}>{KIND_LABELS[idea.kind]}</span>
-      <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">{MODULE_LABELS[idea.module] || idea.module}</span>
-      {idea.frequency && (
-        <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">{FREQUENCY_LABELS[idea.frequency]}</span>
-      )}
-    </div>
-  );
-}
-
 interface IdeasProps {
   isAdmin: boolean;
   userId: string;
+  openNewToken?: number;
 }
 
-export default function Ideas({ isAdmin, userId }: IdeasProps) {
+export default function Ideas({ isAdmin, userId, openNewToken }: IdeasProps) {
   const [ideas, setIdeas] = useState<Idea[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [tab, setTab] = useState<'ideas' | 'roadmap'>('ideas');
-
   const [statusFilter, setStatusFilter] = useState<'todas' | IdeaStatus>('todas');
   const [moduleFilter, setModuleFilter] = useState('todos');
   const [onlyMine, setOnlyMine] = useState(false);
 
-  // Formulario de nueva idea
   const [formOpen, setFormOpen] = useState(false);
   const [fTitle, setFTitle] = useState('');
   const [fModule, setFModule] = useState('general');
@@ -111,7 +82,6 @@ export default function Ideas({ isAdmin, userId }: IdeasProps) {
   const [fProposal, setFProposal] = useState('');
   const [saving, setSaving] = useState(false);
 
-  // Rechazo (exige motivo)
   const [rejecting, setRejecting] = useState<Idea | null>(null);
   const [reason, setReason] = useState('');
 
@@ -126,10 +96,9 @@ export default function Ideas({ isAdmin, userId }: IdeasProps) {
     loadIdeas();
   }, []);
 
-  useEscape(formOpen || rejecting !== null, () => {
-    if (rejecting) setRejecting(null);
-    else setFormOpen(false);
-  });
+  useEffect(() => {
+    if (openNewToken) openForm();
+  }, [openNewToken]);
 
   function openForm() {
     setErrorMsg(null);
@@ -145,7 +114,6 @@ export default function Ideas({ isAdmin, userId }: IdeasProps) {
     e.preventDefault();
     setErrorMsg(null);
     setSaving(true);
-    // author_id y author_email los pone la base de datos con el usuario que inició sesión.
     const { error } = await supabase.from('ideas').insert({
       title: fTitle.trim(),
       module: fModule,
@@ -154,15 +122,11 @@ export default function Ideas({ isAdmin, userId }: IdeasProps) {
       proposal: fProposal.trim(),
     });
     setSaving(false);
-    if (error) {
-      setErrorMsg(error.message);
-      return;
-    }
+    if (error) return setErrorMsg(error.message);
     setFormOpen(false);
     await loadIdeas();
   }
 
-  // Cambios del administrador. Las reglas (rechazo con motivo, roadmap solo si está aprobada) las verifica la base de datos.
   async function updateIdea(id: string, changes: Partial<Idea>) {
     setErrorMsg(null);
     const { data, error } = await supabase.from('ideas').update(changes).eq('id', id).select('id');
@@ -171,7 +135,7 @@ export default function Ideas({ isAdmin, userId }: IdeasProps) {
       return false;
     }
     if (!data || data.length === 0) {
-      setErrorMsg('No se pudo guardar el cambio: solo los administradores pueden revisar ideas.');
+      setErrorMsg('Solo los administradores pueden revisar ideas.');
       return false;
     }
     await loadIdeas();
@@ -180,7 +144,6 @@ export default function Ideas({ isAdmin, userId }: IdeasProps) {
 
   const approve = (idea: Idea) =>
     updateIdea(idea.id, { status: 'aprobada', roadmap_status: 'planificada', rejection_reason: null });
-
   const reopen = (idea: Idea) =>
     updateIdea(idea.id, { status: 'borrador', roadmap_status: null, rejection_reason: null });
 
@@ -205,7 +168,6 @@ export default function Ideas({ isAdmin, userId }: IdeasProps) {
   }
 
   const pending = ideas.filter((i) => i.status === 'borrador').length;
-
   const filtered = useMemo(
     () =>
       ideas.filter(
@@ -224,8 +186,9 @@ export default function Ideas({ isAdmin, userId }: IdeasProps) {
           <Lightbulb className="w-6 h-6 text-amber-500" /> Ideas y roadmap
         </h1>
         <button
+          type="button"
           onClick={openForm}
-          className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-mcqc-petrol text-white rounded-lg hover:bg-mcqc-dark self-start"
+          className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-mcqc-petrol text-white rounded-lg hover:bg-mcqc-dark self-start whitespace-nowrap shrink-0"
         >
           <Plus className="w-4 h-4" /> Proponer idea
         </button>
@@ -234,17 +197,18 @@ export default function Ideas({ isAdmin, userId }: IdeasProps) {
       {errorMsg && !formOpen && !rejecting && (
         <div className="p-3 text-sm bg-rose-50 text-rose-700 border border-rose-200 rounded-lg flex justify-between">
           <span>{errorMsg}</span>
-          <button onClick={() => setErrorMsg(null)} className="underline text-xs">Cerrar</button>
+          <button type="button" onClick={() => setErrorMsg(null)} className="underline text-xs">Cerrar</button>
         </div>
       )}
 
-      <div className="flex gap-2 border-b">
+      <div className="flex gap-2 border-b border-slate-200">
         {([
           ['ideas', 'Ideas', Lightbulb],
           ['roadmap', 'Roadmap', MapIcon],
         ] as const).map(([id, label, Icon]) => (
           <button
             key={id}
+            type="button"
             onClick={() => setTab(id)}
             className={`inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium border-b-2 -mb-px ${
               tab === id ? 'border-mcqc-petrol text-mcqc-petrol' : 'border-transparent text-slate-500 hover:text-slate-700'
@@ -252,7 +216,7 @@ export default function Ideas({ isAdmin, userId }: IdeasProps) {
           >
             <Icon className="w-4 h-4" /> {label}
             {id === 'ideas' && isAdmin && pending > 0 && (
-              <span className="ml-1 px-1.5 py-0.5 text-[11px] rounded-full bg-amber-100 text-amber-800">{pending}</span>
+              <span className="text-xs font-mono text-amber-700">({pending})</span>
             )}
           </button>
         ))}
@@ -263,86 +227,63 @@ export default function Ideas({ isAdmin, userId }: IdeasProps) {
       ) : tab === 'ideas' ? (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center gap-2 text-sm">
-            <select
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value as 'todas' | IdeaStatus)}
-              className="px-3 py-2 border rounded-lg bg-white"
-            >
+            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as 'todas' | IdeaStatus)} className="px-3 py-2 border border-slate-200 rounded-lg bg-white">
               <option value="todas">Todos los estados</option>
-              {Object.entries(STATUS_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+              {(Object.keys(STATUS_LABELS) as IdeaStatus[]).map((k) => <option key={k} value={k}>{STATUS_LABELS[k]}</option>)}
             </select>
-            <select value={moduleFilter} onChange={(e) => setModuleFilter(e.target.value)} className="px-3 py-2 border rounded-lg bg-white">
+            <select value={moduleFilter} onChange={(e) => setModuleFilter(e.target.value)} className="px-3 py-2 border border-slate-200 rounded-lg bg-white">
               <option value="todos">Todos los módulos</option>
               {Object.entries(MODULE_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
             </select>
-            <label className="inline-flex items-center gap-2 px-2">
+            <label className="inline-flex items-center gap-1.5 text-slate-600 px-2">
               <input type="checkbox" checked={onlyMine} onChange={(e) => setOnlyMine(e.target.checked)} /> Solo las mías
             </label>
           </div>
 
           <div className="space-y-3">
             {filtered.map((idea) => (
-              <div key={idea.id} className="bg-white p-4 rounded-xl border shadow-sm space-y-3">
+              <div key={idea.id} className="bg-white p-4 rounded-xl border border-slate-200 space-y-2.5">
                 <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="space-y-1.5 min-w-0">
+                  <div>
                     <h3 className="font-semibold text-mcqc-dark">{idea.title}</h3>
-                    <IdeaTags idea={idea} />
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {idea.roadmap_status && (
-                      <span className="px-2.5 py-0.5 text-xs rounded-full bg-teal-50 text-teal-700">
-                        {ROADMAP_LABELS[idea.roadmap_status]}
-                      </span>
-                    )}
-                    <span className={`px-2.5 py-0.5 text-xs rounded-full ${STATUS_STYLES[idea.status]}`}>
-                      {STATUS_LABELS[idea.status]}
-                    </span>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      <span>{KIND_LABELS[idea.kind]}</span>
+                      <span> · {MODULE_LABELS[idea.module] || idea.module}</span>
+                      <span> · </span>
+                      <span className={`font-semibold ${STATUS_COLOR[idea.status]}`}>{STATUS_LABELS[idea.status]}</span>
+                    </p>
                   </div>
                 </div>
-
-                <div className="grid sm:grid-cols-2 gap-3 text-sm">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-sm text-slate-600">
                   <div>
-                    <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Problema</p>
-                    <p className="text-slate-700 whitespace-pre-wrap">{idea.problem}</p>
+                    <p className="text-xs font-semibold text-slate-500">Problema</p>
+                    <p className="mt-0.5">{idea.problem}</p>
                   </div>
                   <div>
-                    <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Propuesta</p>
-                    <p className="text-slate-700 whitespace-pre-wrap">{idea.proposal}</p>
+                    <p className="text-xs font-semibold text-slate-500">Propuesta</p>
+                    <p className="mt-0.5">{idea.proposal}</p>
                   </div>
                 </div>
-
                 {idea.status === 'rechazada' && idea.rejection_reason && (
-                  <p className="text-sm p-3 bg-slate-50 border rounded-lg text-slate-700">
-                    <span className="font-semibold">Motivo del rechazo:</span> {idea.rejection_reason}
+                  <p className="text-sm p-3 bg-slate-50 border border-slate-200 rounded-lg text-slate-700">
+                    <span className="font-semibold">Motivo:</span> {idea.rejection_reason}
                   </p>
                 )}
-
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-xs text-slate-500">
-                    {idea.author_email} • {fmtDateTime(idea.created_at)}
-                  </p>
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100">
+                  <p className="text-xs text-slate-500">{idea.author_email} · {fmtDateTime(idea.created_at)}</p>
                   {isAdmin && (
                     <div className="flex gap-2">
                       {idea.status === 'borrador' ? (
                         <>
-                          <button
-                            onClick={() => approve(idea)}
-                            className="inline-flex items-center gap-1 px-3 py-1.5 text-xs bg-emerald-600 text-white rounded-lg hover:bg-emerald-700"
-                          >
+                          <button type="button" onClick={() => approve(idea)} className="inline-flex items-center gap-1 px-3 py-1.5 text-xs bg-emerald-600 text-white rounded-lg hover:bg-emerald-700">
                             <Check className="w-3.5 h-3.5" /> Aprobar
                           </button>
-                          <button
-                            onClick={() => { setErrorMsg(null); setReason(''); setRejecting(idea); }}
-                            className="inline-flex items-center gap-1 px-3 py-1.5 text-xs bg-white border rounded-lg hover:bg-slate-50"
-                          >
+                          <button type="button" onClick={() => { setErrorMsg(null); setReason(''); setRejecting(idea); }} className="inline-flex items-center gap-1 px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg hover:bg-slate-50">
                             <X className="w-3.5 h-3.5" /> Rechazar
                           </button>
                         </>
                       ) : (
-                        <button
-                          onClick={() => reopen(idea)}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs bg-white border rounded-lg hover:bg-slate-50"
-                        >
+                        <button type="button" onClick={() => reopen(idea)} className="inline-flex items-center gap-1 px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg hover:bg-slate-50">
                           <RotateCcw className="w-3.5 h-3.5" /> Volver a revisar
                         </button>
                       )}
@@ -352,8 +293,8 @@ export default function Ideas({ isAdmin, userId }: IdeasProps) {
               </div>
             ))}
             {filtered.length === 0 && (
-              <p className="p-8 text-center text-sm text-slate-500 bg-white rounded-xl border">
-                {ideas.length === 0 ? 'Aún no hay ideas. Sé el primero en proponer una.' : 'Ninguna idea coincide con los filtros.'}
+              <p className="p-8 text-center text-sm text-slate-500 bg-white rounded-xl border border-slate-200">
+                No hay ideas con esos filtros.
               </p>
             )}
           </div>
@@ -366,29 +307,19 @@ export default function Ideas({ isAdmin, userId }: IdeasProps) {
               <div key={step} className="space-y-3">
                 <div className={`flex items-center justify-between pb-2 border-b-2 ${ROADMAP_HEAD[step]}`}>
                   <h3 className="text-sm font-bold text-mcqc-dark">{ROADMAP_LABELS[step]}</h3>
-                  <span className="text-xs text-slate-500">{items.length}</span>
+                  <span className="text-xs font-mono text-slate-500">{items.length}</span>
                 </div>
                 {items.map((idea) => (
-                  <div key={idea.id} className="bg-white p-3 rounded-xl border shadow-sm space-y-2">
+                  <div key={idea.id} className="bg-white p-3 rounded-xl border border-slate-200 space-y-2">
                     <p className="text-sm font-semibold text-mcqc-dark">{idea.title}</p>
-                    <IdeaTags idea={idea} />
+                    <p className="text-xs text-slate-500">{KIND_LABELS[idea.kind]} · {MODULE_LABELS[idea.module] || idea.module}</p>
                     <p className="text-xs text-slate-600 line-clamp-3">{idea.proposal}</p>
                     {isAdmin && (
                       <div className="flex justify-between pt-1">
-                        <button
-                          disabled={step === 'planificada'}
-                          onClick={() => moveRoadmap(idea, -1)}
-                          title="Mover a la etapa anterior"
-                          className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 disabled:opacity-30 disabled:hover:bg-transparent"
-                        >
+                        <button type="button" disabled={step === 'planificada'} onClick={() => moveRoadmap(idea, -1)} className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 disabled:opacity-30">
                           <ChevronLeft className="w-4 h-4" />
                         </button>
-                        <button
-                          disabled={step === 'hecha'}
-                          onClick={() => moveRoadmap(idea, 1)}
-                          title="Mover a la etapa siguiente"
-                          className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 disabled:opacity-30 disabled:hover:bg-transparent"
-                        >
+                        <button type="button" disabled={step === 'hecha'} onClick={() => moveRoadmap(idea, 1)} className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 disabled:opacity-30">
                           <ChevronRight className="w-4 h-4" />
                         </button>
                       </div>
@@ -396,7 +327,7 @@ export default function Ideas({ isAdmin, userId }: IdeasProps) {
                   </div>
                 ))}
                 {items.length === 0 && (
-                  <p className="text-xs text-slate-400 text-center bg-white p-4 rounded-xl border border-dashed">Nada por aquí</p>
+                  <p className="text-xs text-slate-400 text-center bg-white p-4 rounded-xl border border-dashed border-slate-200">Nada por aquí</p>
                 )}
               </div>
             );
@@ -404,56 +335,39 @@ export default function Ideas({ isAdmin, userId }: IdeasProps) {
         </div>
       )}
 
-      {formOpen && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-          <form onSubmit={saveIdea} className="bg-white w-full max-w-lg rounded-xl p-6 space-y-3 shadow-xl max-h-[90vh] overflow-y-auto">
-            <h3 className="text-lg font-bold text-mcqc-dark">Proponer idea</h3>
-            <p className="text-xs text-slate-500">Un administrador la revisará. Si se aprueba, pasa al roadmap.</p>
+      <Modal open={formOpen} onClose={() => setFormOpen(false)} title="Proponer idea" maxWidth="lg">
+        <form onSubmit={saveIdea} className="space-y-3">
+          {errorMsg && <div className="p-3 text-sm bg-rose-50 text-rose-700 border border-rose-200 rounded-lg">{errorMsg}</div>}
+          <input required maxLength={120} placeholder="Título corto *" value={fTitle} onChange={(e) => setFTitle(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg" />
+          <div className="grid grid-cols-2 gap-2">
+            <select value={fModule} onChange={(e) => setFModule(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white">
+              {Object.entries(MODULE_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+            </select>
+            <select value={fKind} onChange={(e) => setFKind(e.target.value as Kind)} className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white">
+              {Object.entries(KIND_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+            </select>
+          </div>
+          <textarea required rows={3} placeholder="¿Qué problema hay hoy? *" value={fProblem} onChange={(e) => setFProblem(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg" />
+          <textarea required rows={3} placeholder="¿Cómo te gustaría que funcionara? *" value={fProposal} onChange={(e) => setFProposal(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg" />
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setFormOpen(false)} className="px-4 py-2 text-sm bg-slate-100 rounded-lg">Cancelar</button>
+            <button type="submit" disabled={saving} className="px-4 py-2 text-sm font-medium bg-mcqc-petrol text-white rounded-lg disabled:opacity-60">
+              {saving ? 'Guardando...' : 'Enviar idea'}
+            </button>
+          </div>
+        </form>
+      </Modal>
 
-            {errorMsg && (
-              <div className="p-3 text-sm bg-rose-50 text-rose-700 border border-rose-200 rounded-lg">{errorMsg}</div>
-            )}
-
-            <input required maxLength={120} placeholder="Título corto *" value={fTitle} onChange={(e) => setFTitle(e.target.value)} className="w-full px-3 py-2 text-sm border rounded-lg" />
-            <div className="grid grid-cols-2 gap-2">
-              <select value={fModule} onChange={(e) => setFModule(e.target.value)} className="w-full px-3 py-2 text-sm border rounded-lg bg-white">
-                {Object.entries(MODULE_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-              </select>
-              <select value={fKind} onChange={(e) => setFKind(e.target.value as Kind)} className="w-full px-3 py-2 text-sm border rounded-lg bg-white">
-                {Object.entries(KIND_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-              </select>
-            </div>
-            <textarea required rows={3} placeholder="¿Qué problema o dificultad hay hoy? *" value={fProblem} onChange={(e) => setFProblem(e.target.value)} className="w-full px-3 py-2 text-sm border rounded-lg" />
-            <textarea required rows={3} placeholder="¿Cómo te gustaría que funcionara? *" value={fProposal} onChange={(e) => setFProposal(e.target.value)} className="w-full px-3 py-2 text-sm border rounded-lg" />
-
-            <div className="flex justify-end gap-2 pt-2">
-              <button type="button" onClick={() => setFormOpen(false)} className="px-4 py-2 text-sm bg-slate-100 rounded-lg">Cancelar</button>
-              <button type="submit" disabled={saving} className="px-4 py-2 text-sm bg-mcqc-petrol text-white rounded-lg disabled:opacity-60">
-                {saving ? 'Guardando...' : 'Enviar idea'}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {rejecting && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-          <form onSubmit={confirmReject} className="bg-white w-full max-w-md rounded-xl p-6 space-y-3 shadow-xl">
-            <h3 className="text-lg font-bold text-mcqc-dark">Rechazar idea</h3>
-            <p className="text-sm text-slate-600">«{rejecting.title}»</p>
-
-            {errorMsg && (
-              <div className="p-3 text-sm bg-rose-50 text-rose-700 border border-rose-200 rounded-lg">{errorMsg}</div>
-            )}
-
-            <textarea required rows={3} placeholder="Motivo del rechazo * (lo verá quien la propuso)" value={reason} onChange={(e) => setReason(e.target.value)} className="w-full px-3 py-2 text-sm border rounded-lg" />
-            <div className="flex justify-end gap-2 pt-2">
-              <button type="button" onClick={() => setRejecting(null)} className="px-4 py-2 text-sm bg-slate-100 rounded-lg">Cancelar</button>
-              <button type="submit" disabled={reason.trim().length === 0} className="px-4 py-2 text-sm bg-rose-600 text-white rounded-lg disabled:opacity-50">Rechazar</button>
-            </div>
-          </form>
-        </div>
-      )}
+      <Modal open={rejecting !== null} onClose={() => setRejecting(null)} title="Rechazar idea">
+        <form onSubmit={confirmReject} className="space-y-3">
+          {rejecting && <p className="text-sm text-slate-600">«{rejecting.title}»</p>}
+          <textarea required rows={3} placeholder="Motivo del rechazo *" value={reason} onChange={(e) => setReason(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg" />
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setRejecting(null)} className="px-4 py-2 text-sm bg-slate-100 rounded-lg">Cancelar</button>
+            <button type="submit" disabled={reason.trim().length === 0} className="px-4 py-2 text-sm font-medium bg-rose-600 text-white rounded-lg disabled:opacity-50">Rechazar</button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }

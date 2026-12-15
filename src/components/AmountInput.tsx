@@ -4,32 +4,44 @@ import { nioToUsd, usdToNio, usdToNioRound } from '../lib/format';
 export type Currency = 'USD' | 'NIO';
 
 interface AmountInputProps {
-  value: string; // lo que está escrito, en la moneda elegida
+  value: string;
   currency: Currency;
-  rate: number; // C$ por US$ 1
-  nioRounding: 'up' | 'nearest'; // cómo se redondea al pasar de US$ a C$ (ofertas: 'up'; facturas: 'nearest')
-  onChange: (value: string, currency: Currency) => void;
+  rate: number;
+  nioRounding?: 'ceil' | 'nearest';
   required?: boolean;
+  onChange: (value: string, currency: Currency) => void;
 }
 
-// Monto con selector de moneda (US$ / C$). Al cambiar de moneda convierte lo ya escrito para no perderlo.
-// Si se cambia de moneda y se vuelve sin tocar el monto, regresa al número original (sin pérdida por redondeo).
-export default function AmountInput({ value, currency, rate, nioRounding, onChange, required }: AmountInputProps) {
+export default function AmountInput({
+  value,
+  currency,
+  rate,
+  nioRounding = 'ceil',
+  required,
+  onChange,
+}: AmountInputProps) {
   const lastSwitch = useRef<{ from: Currency; valueBefore: string; valueAfter: string } | null>(null);
 
   function switchTo(next: Currency) {
     if (next === currency) return;
-    const n = Number(value);
+
+    const prev = lastSwitch.current;
+    if (prev && prev.from === next && prev.valueAfter === value) {
+      lastSwitch.current = { from: currency, valueBefore: value, valueAfter: prev.valueBefore };
+      onChange(prev.valueBefore, next);
+      return;
+    }
+
+    const num = Number(value);
     let result = value;
-    if (value.trim() !== '' && Number.isFinite(n) && n >= 0) {
-      const prev = lastSwitch.current;
-      if (prev && prev.from === next && prev.valueAfter === value) {
-        result = prev.valueBefore;
-      } else if (next === 'NIO') {
-        result = (nioRounding === 'up' ? usdToNio(n, rate) : usdToNioRound(n, rate)).toFixed(2);
-      } else {
-        result = nioToUsd(n, rate).toFixed(2);
-      }
+    if (value.trim() !== '' && Number.isFinite(num) && num >= 0) {
+      const converted =
+        next === 'NIO'
+          ? nioRounding === 'nearest'
+            ? usdToNioRound(num, rate)
+            : usdToNio(num, rate)
+          : nioToUsd(num, rate);
+      result = String(converted);
       lastSwitch.current = { from: currency, valueBefore: value, valueAfter: result };
     }
     onChange(result, next);
@@ -37,14 +49,14 @@ export default function AmountInput({ value, currency, rate, nioRounding, onChan
 
   return (
     <div className="flex gap-2">
-      <div className="inline-flex shrink-0 rounded-lg border overflow-hidden" role="group" aria-label="Moneda del monto">
+      <div className="inline-flex shrink-0 rounded-lg border border-slate-200 overflow-hidden" role="group" aria-label="Moneda del monto">
         {(['USD', 'NIO'] as const).map((c) => (
           <button
             key={c}
             type="button"
             aria-pressed={c === currency}
             onClick={() => switchTo(c)}
-            className={`px-3 py-2 text-sm font-medium ${
+            className={`px-3 py-2 text-sm font-medium whitespace-nowrap transition-colors ${
               c === currency ? 'bg-mcqc-petrol text-white' : 'bg-white text-slate-600 hover:bg-slate-50'
             }`}
           >
@@ -61,7 +73,7 @@ export default function AmountInput({ value, currency, rate, nioRounding, onChan
         placeholder={currency === 'USD' ? 'Monto en US$ *' : 'Monto en C$ *'}
         value={value}
         onChange={(e) => onChange(e.target.value, currency)}
-        className="w-full min-w-0 px-3 py-2 text-sm border rounded-lg"
+        className="w-full min-w-0 px-3 py-2 text-sm border border-slate-200 rounded-lg font-mono tabular-nums"
       />
     </div>
   );

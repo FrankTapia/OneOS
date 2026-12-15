@@ -1,21 +1,37 @@
 import { createClient } from '@supabase/supabase-js';
+import { createLocalSupabaseClient } from './localDb';
 
-const envUrl = import.meta.env.VITE_SUPABASE_URL as string | undefined;
-const envKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
+const rawUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() || '';
+const envKey = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim() || '';
 
-// Si hay un problema con la configuración, aquí queda el mensaje para mostrarlo en pantalla.
-export const envProblem: string | null = (() => {
-  if (!envUrl || !envKey) {
-    return 'No se encontró el archivo .env en la raíz del proyecto (al mismo nivel que package.json) con VITE_SUPABASE_URL y VITE_SUPABASE_ANON_KEY. Después de crearlo, reinicia la aplicación.';
+function parseSupabaseOrigin(url: string): string | null {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url.replace(/^['"]|['"]$/g, ''));
+    if (parsed.protocol !== 'https:') return null;
+    if (!/^[a-z0-9-]+\.supabase\.(co|in|net)$/i.test(parsed.hostname)) return null;
+    return parsed.origin;
+  } catch {
+    return null;
   }
-  if (!/^https:\/\/[a-z0-9]+\.supabase\.co\/?$/.test(envUrl.trim())) {
-    return 'VITE_SUPABASE_URL no parece una dirección de Supabase. Debe verse así: https://xxxxxxxxxxxxxxxxxxxx.supabase.co (cópiala de Project Settings → API).';
+}
+
+const cleanUrl = parseSupabaseOrigin(rawUrl);
+
+export const isSupabaseConfigured = Boolean(
+  cleanUrl && envKey && !envKey.includes('MY_SUPABASE')
+);
+
+export const envProblem: string | null = (() => {
+  if (!rawUrl || !envKey) {
+    return 'No se encontró VITE_SUPABASE_URL y VITE_SUPABASE_ANON_KEY en .env.';
+  }
+  if (!cleanUrl) {
+    return 'VITE_SUPABASE_URL no parece una dirección válida de Supabase.';
   }
   return null;
 })();
 
-// createClient exige valores no vacíos, por eso se usan valores de relleno si falta la configuración.
-export const supabase = createClient(
-  envUrl || 'https://placeholder.supabase.co',
-  envKey || 'placeholder-key'
-);
+export const supabase: any = isSupabaseConfigured
+  ? createClient(cleanUrl!, envKey)
+  : createLocalSupabaseClient();

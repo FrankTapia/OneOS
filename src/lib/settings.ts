@@ -1,15 +1,14 @@
 import { supabase } from './supabase';
 import { EXCHANGE_RATE, DEFAULT_IVA_RATE } from './format';
+import type { ServiceItem, VoidReasonItem } from './types';
 
-// Configuración general (tabla app_settings, una sola fila con id = 1).
 export interface AppSettings {
-  exchangeRate: number; // C$ por US$ 1
-  ivaRate: number; // fracción: 0.15 = 15 %
+  exchangeRate: number;
+  ivaRate: number;
   updatedAt: string | null;
-  fromFallback: boolean; // true si no se pudo leer de la base de datos y se usan los valores de respaldo
+  fromFallback: boolean;
 }
 
-// Responsables de ofertas (tabla offer_owners).
 export interface OfferOwner {
   id: string;
   name: string;
@@ -23,10 +22,19 @@ export const FALLBACK_SETTINGS: AppSettings = {
   fromFallback: true,
 };
 
-// Respaldo mientras carga o si falla la lectura (la lista real se administra en Administración).
 export const FALLBACK_OWNERS: OfferOwner[] = ['Iveth', 'Fran', 'Ale', 'Deborah', 'Ana'].map((name) => ({
   id: `respaldo-${name}`,
   name,
+  active: true,
+}));
+
+export const FALLBACK_VOID_REASONS: VoidReasonItem[] = [
+  'Error de impresión',
+  'Cancelada por cliente',
+  'Error en datos fiscales',
+].map((label, idx) => ({
+  id: `respaldo-vr-${idx}`,
+  label,
   active: true,
 }));
 
@@ -49,8 +57,21 @@ export async function fetchOwners(): Promise<OfferOwner[] | null> {
   return data as OfferOwner[];
 }
 
-// ¿El usuario que inició sesión es administrador? (tabla user_roles)
+export async function fetchServices(): Promise<ServiceItem[] | null> {
+  const { data, error } = await supabase.from('service_catalog').select('id, name, active').order('name');
+  if (error || !data) return null;
+  return data as ServiceItem[];
+}
+
+export async function fetchVoidReasons(): Promise<VoidReasonItem[] | null> {
+  const { data, error } = await supabase.from('void_reasons').select('id, label, active').order('label');
+  if (error || !data) return null;
+  return data as VoidReasonItem[];
+}
+
 export async function fetchIsAdmin(userId: string): Promise<boolean> {
-  const { data, error } = await supabase.from('user_roles').select('role').eq('user_id', userId).maybeSingle();
-  return !error && data?.role === 'admin';
+  const { data, error } = await supabase.from('user_roles').select('role, active').eq('user_id', userId).maybeSingle();
+  if (!error) return data?.role === 'admin' && data?.active !== false;
+  const fallback = await supabase.from('user_roles').select('role').eq('user_id', userId).maybeSingle();
+  return !fallback.error && fallback.data?.role === 'admin';
 }

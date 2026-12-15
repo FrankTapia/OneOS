@@ -1,9 +1,13 @@
 // Formatos compartidos entre pantallas.
-
 // RESPALDO: el tipo de cambio y el IVA vigentes se guardan en Administración (tabla app_settings).
-// Estos valores solo se usan mientras cargan o si la configuración no se pudo leer.
 export const EXCHANGE_RATE = 36.6243; // C$ por US$ 1
 export const DEFAULT_IVA_RATE = 0.15; // fracción: 0.15 = 15 %
+
+const nf = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+export const nio = (n: number): string => `C$ ${nf.format(n)}`;
+export const usd = (n: number): string => `US$ ${nf.format(n)}`;
+export const fmtNumber = (n: number): string => nf.format(n);
 
 // 0.15 -> "15", 0.1525 -> "15.25"
 export function fmtPercent(rate: number): string {
@@ -31,12 +35,20 @@ export function todayISO(): string {
   return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 }
 
+// Suma años a una fecha YYYY-MM-DD
+export function addYearsISO(iso: string, years: number): string {
+  const [y, m, d] = iso.split('-').map(Number);
+  if (!y || !m || !d) return iso;
+  const dt = new Date(Date.UTC(y + years, m - 1, d));
+  return dt.toISOString().slice(0, 10);
+}
+
 function isoToUTC(iso: string): number {
   const [y, m, d] = iso.split('-').map(Number);
   return Date.UTC(y, m - 1, d);
 }
 
-// Suma días hábiles (lunes a viernes) a una fecha YYYY-MM-DD. No considera feriados.
+// Suma días hábiles (lunes a viernes) a una fecha YYYY-MM-DD.
 export function addBusinessDays(iso: string, days: number): string {
   const dt = new Date(isoToUTC(iso));
   let left = days;
@@ -53,7 +65,7 @@ export function daysUntil(iso: string): number {
   return Math.round((isoToUTC(iso) - isoToUTC(todayISO())) / 86400000);
 }
 
-// "14/12/26" o "14/12/2026" -> "2026-12-14". Devuelve null si no es una fecha completa y real.
+// "14/12/26" o "14/12/2026" -> "2026-12-14". Devuelve null si no es válida.
 export function parseDMY(text: string): string | null {
   const m = /^(\d{2})\/(\d{2})\/(\d{2}|\d{4})$/.exec(text.trim());
   if (!m) return null;
@@ -65,23 +77,21 @@ export function parseDMY(text: string): string | null {
   return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
-// ---- Montos ----
-// Todas las cuentas se hacen en centavos enteros para evitar errores de decimales (0.1 + 0.2).
-// El tipo de cambio tiene 4 decimales (36.6243), por eso se multiplica por 10 000.
+// ---- Montos en centavos enteros ----
 const rateInt = (rate: number) => Math.round(rate * 10000);
 export const toCents = (amount: number) => Math.round(amount * 100);
 
-// US$ -> C$ hacia arriba al centavo: es exactamente lo que calcula la base de datos en offers.subtotal_nio
-export function usdToNio(usd: number, rate: number): number {
-  return Math.ceil((toCents(usd) * rateInt(rate)) / 10000) / 100;
+// US$ -> C$ hacia arriba al centavo (offers.subtotal_nio)
+export function usdToNio(usdAmount: number, rate: number): number {
+  return Math.ceil((toCents(usdAmount) * rateInt(rate)) / 10000) / 100;
 }
 
 // US$ -> C$ redondeado al centavo más cercano (facturas)
-export function usdToNioRound(usd: number, rate: number): number {
-  return Math.round((toCents(usd) * rateInt(rate)) / 10000) / 100;
+export function usdToNioRound(usdAmount: number, rate: number): number {
+  return Math.round((toCents(usdAmount) * rateInt(rate)) / 10000) / 100;
 }
 
-// C$ -> US$ a 2 decimales (monto / tipo de cambio)
-export function nioToUsd(nio: number, rate: number): number {
-  return Math.round((toCents(nio) * 10000) / rateInt(rate)) / 100;
+// C$ -> US$ a 2 decimales
+export function nioToUsd(nioAmount: number, rate: number): number {
+  return Math.round((toCents(nioAmount) * 10000) / rateInt(rate)) / 100;
 }
