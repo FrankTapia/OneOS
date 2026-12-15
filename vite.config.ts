@@ -1,11 +1,34 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import {execSync} from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 
+// Versión que se muestra en el login: último tag de GitHub (ej. v1.2.0).
+// Si no hay tags o git no está disponible, usa v1.0.0.
+function getAppVersion(): string {
+  if (process.env.VITE_APP_VERSION) {
+    return process.env.VITE_APP_VERSION;
+  }
+  try {
+    const tag = execSync('git describe --tags --abbrev=0', {stdio: ['ignore', 'pipe', 'ignore']})
+      .toString()
+      .trim();
+    if (tag) {
+      return tag.startsWith('v') ? tag : `v${tag}`;
+    }
+  } catch {
+    // sin git o sin tags: se usa el valor por defecto
+  }
+  return 'v1.0.0';
+}
+
 export default defineConfig(() => {
   return {
+    define: {
+      'import.meta.env.VITE_APP_VERSION': JSON.stringify(getAppVersion()),
+    },
     plugins: [
       react(),
       tailwindcss(),
