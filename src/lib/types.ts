@@ -52,6 +52,7 @@ export interface VoidReasonItem {
 export interface UserRoleRow {
   user_id: string;
   email: string | null;
+  full_name: string | null;
   role: 'admin' | 'user';
   active: boolean;
   created_at?: string;

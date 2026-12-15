@@ -51,10 +51,14 @@ export async function fetchSettings(): Promise<AppSettings | null> {
   return { exchangeRate, ivaRate, updatedAt: data.updated_at as string, fromFallback: false };
 }
 
+// Los responsables son los usuarios (user_roles) que tienen nombre. Los registros guardan ese nombre como texto.
 export async function fetchOwners(): Promise<OfferOwner[] | null> {
-  const { data, error } = await supabase.from('offer_owners').select('id, name, active').order('name');
+  const { data, error } = await supabase.from('user_roles').select('user_id, full_name, active');
   if (error || !data) return null;
-  return data as OfferOwner[];
+  return (data as { user_id: string; full_name: string | null; active: boolean | null }[])
+    .filter((u) => u.full_name && u.full_name.trim())
+    .map((u) => ({ id: u.user_id, name: (u.full_name as string).trim(), active: u.active !== false }))
+    .sort((a, b) => a.name.localeCompare(b.name, 'es'));
 }
 
 export async function fetchServices(): Promise<ServiceItem[] | null> {

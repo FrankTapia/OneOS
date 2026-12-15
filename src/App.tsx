@@ -379,7 +379,7 @@ export default function App() {
           ) : activeModule === 'admin' && isAdmin ? (
             <Admin
               settings={settings}
-              owners={owners}
+              currentUserId={session.user.id}
               services={services}
               voidReasons={voidReasons}
               onChanged={() => loadConfig(session.user.id)}

@@ -1,20 +1,20 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { supabase } from '../lib/supabase';
 import { fmtDateTime, fmtPercent } from '../lib/format';
-import type { AppSettings, OfferOwner } from '../lib/settings';
+import type { AppSettings } from '../lib/settings';
 import type { ServiceItem, UserRoleRow, VoidReasonItem } from '../lib/types';
 import Modal from './Modal';
-import { Ban, Briefcase, Plus, Power, Settings, ShieldCheck, UserPlus } from 'lucide-react';
+import { Ban, Briefcase, Plus, Power, Settings, ShieldCheck } from 'lucide-react';
 
 interface AdminProps {
   settings: AppSettings;
-  owners: OfferOwner[];
+  currentUserId: string;
   services: ServiceItem[];
   voidReasons: VoidReasonItem[];
   onChanged: () => void | Promise<void>;
 }
 
-export default function Admin({ settings, owners, services, voidReasons, onChanged }: AdminProps) {
+export default function Admin({ settings, currentUserId, services, voidReasons, onChanged }: AdminProps) {
   // Parámetros económicos
   const [rateText, setRateText] = useState(String(settings.exchangeRate));
   const [ivaText, setIvaText] = useState(fmtPercent(settings.ivaRate));
@@ -33,24 +33,15 @@ export default function Admin({ settings, owners, services, voidReasons, onChang
   const [serviceErr, setServiceErr] = useState<string | null>(null);
   const [savingService, setSavingService] = useState(false);
 
-  // Responsables de ofertas y proyectos
-  const [newOwner, setNewOwner] = useState('');
-  const [ownerError, setOwnerError] = useState<string | null>(null);
-  const [savingOwner, setSavingOwner] = useState(false);
-
   // Motivos de anulación de facturas
   const [newVoidReason, setNewVoidReason] = useState('');
   const [voidReasonErr, setVoidReasonErr] = useState<string | null>(null);
   const [savingVoidReason, setSavingVoidReason] = useState(false);
 
-  // Usuarios y accesos
+  // Usuarios, accesos y responsables (los usuarios se crean en Supabase)
   const [users, setUsers] = useState<UserRoleRow[]>([]);
-  const [userModal, setUserModal] = useState(false);
-  const [uEmail, setUEmail] = useState('');
-  const [uPassword, setUPassword] = useState('');
-  const [uRole, setURole] = useState<'admin' | 'user'>('user');
+  const [nameDrafts, setNameDrafts] = useState<Record<string, string>>({});
   const [userErr, setUserErr] = useState<string | null>(null);
-  const [savingUser, setSavingUser] = useState(false);
 
   const blocked = settings.fromFallback;
 
@@ -123,28 +114,6 @@ export default function Admin({ settings, owners, services, voidReasons, onChang
     await onChanged();
   }
 
-  async function addOwner(e: FormEvent) {
-    e.preventDefault();
-    setOwnerError(null);
-    const name = newOwner.trim().replace(/\s+/g, ' ');
-    if (!name) return;
-    setSavingOwner(true);
-    const { error } = await supabase.from('offer_owners').insert({ name });
-    setSavingOwner(false);
-    if (error) {
-      return setOwnerError(error.code === '23505' ? `Ya existe "${name}".` : error.message);
-    }
-    setNewOwner('');
-    await onChanged();
-  }
-
-  async function toggleOwner(o: OfferOwner) {
-    setOwnerError(null);
-    const { error } = await supabase.from('offer_owners').update({ active: !o.active }).eq('id', o.id);
-    if (error) return setOwnerError(error.message);
-    await onChanged();
-  }
-
   async function addVoidReason(e: FormEvent) {
     e.preventDefault();
     setVoidReasonErr(null);
@@ -167,33 +136,29 @@ export default function Admin({ settings, owners, services, voidReasons, onChang
     await onChanged();
   }
 
-  async function createUser(e: FormEvent) {
-    e.preventDefault();
-    setUserErr(null);
-    const email = uEmail.trim().toLowerCase();
-    if (!email || uPassword.length < 6) {
-      return setUserErr('Escribe un correo válido y contraseña de al menos 6 caracteres.');
-    }
-    setSavingUser(true);
-    const { data, error } = await supabase.functions.invoke('admin-users', {
-      body: { email, password: uPassword, role: uRole },
-    });
-    setSavingUser(false);
-    if (error || data?.error) {
-      return setUserErr(error?.message || data?.error || 'No se pudo crear el usuario.');
-    }
-    setUserModal(false);
-    setUEmail('');
-    setUPassword('');
-    setURole('user');
-    await loadUsers();
-  }
-
-  async function updateUserRow(userId: string, patch: Partial<UserRoleRow>) {
+  async function updateUserRow(userId: string, patch: Partial<Pick<UserRoleRow, 'role' | 'active' | 'full_name'>>) {
     setUserErr(null);
     const { error } = await supabase.from('user_roles').update(patch).eq('user_id', userId);
-    if (error) setUserErr(error.message);
-    else await loadUsers();
+    if (error) {
+      setUserErr(error.code === '23505' ? 'Ya hay otro usuario con ese nombre.' : error.message);
+      await loadUsers();
+      return;
+    }
+    await loadUsers();
+    await onChanged();
+  }
+
+  function commitName(u: UserRoleRow) {
+    const draft = nameDrafts[u.user_id];
+    if (draft === undefined) return;
+    const clean = draft.trim().replace(/\s+/g, ' ');
+    setNameDrafts((prev) => {
+      const next = { ...prev };
+      delete next[u.user_id];
+      return next;
+    });
+    if (clean === (u.full_name ?? '')) return;
+    updateUserRow(u.user_id, { full_name: clean || null });
   }
 
   const inputCls = 'w-full px-3 py-2 text-sm border border-slate-200 rounded-lg';
@@ -207,7 +172,7 @@ export default function Admin({ settings, owners, services, voidReasons, onChang
         <h1 className="text-2xl font-bold text-mcqc-dark flex items-center gap-2">
           <Settings className="w-6 h-6" /> Administración
         </h1>
-        <p className="text-sm text-slate-500">Parámetros económicos, catálogo de servicios, responsables y usuarios.</p>
+        <p className="text-sm text-slate-500">Parámetros económicos, catálogo de servicios y usuarios.</p>
       </div>
 
       {/* Parámetros económicos */}
@@ -304,110 +269,71 @@ export default function Admin({ settings, owners, services, voidReasons, onChang
         </form>
       </div>
 
-      {/* Responsables de ofertas y proyectos */}
+      {/* Usuarios, accesos y responsables */}
       <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
         <div>
-          <h2 className="text-base font-bold text-mcqc-dark">Responsables de ofertas y proyectos</h2>
-          <p className="text-xs text-slate-500">Al desactivar a alguien deja de aparecer en registros nuevos.</p>
-        </div>
-        {ownerError && <div className="p-3 text-sm bg-rose-50 text-rose-700 border border-rose-200 rounded-lg">{ownerError}</div>}
-        <ul className="divide-y divide-slate-100 border border-slate-200 rounded-lg">
-          {owners.map((o) => (
-            <li key={o.id} className="flex items-center justify-between gap-3 px-3 py-2 text-sm">
-              <span className={o.active ? 'text-slate-800' : 'text-slate-400'}>
-                {o.name} {!o.active && <span className="text-xs">(Inactivo)</span>}
-              </span>
-              <button type="button" onClick={() => toggleOwner(o)} className="inline-flex items-center gap-1 px-2.5 py-1 text-xs bg-slate-100 hover:bg-slate-200 rounded-lg">
-                <Power className="w-3.5 h-3.5" /> {o.active ? 'Desactivar' : 'Activar'}
-              </button>
-            </li>
-          ))}
-        </ul>
-        <form onSubmit={addOwner} className="flex gap-2">
-          <input maxLength={60} placeholder="Nombre del nuevo responsable" value={newOwner} onChange={(e) => setNewOwner(e.target.value)} className={inputCls} />
-          <button type="submit" disabled={savingOwner || !newOwner.trim()} className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-mcqc-petrol text-white rounded-lg hover:bg-mcqc-dark disabled:opacity-50 shrink-0">
-            <Plus className="w-4 h-4" /> Agregar
-          </button>
-        </form>
-      </div>
-
-      {/* Usuarios y accesos */}
-      <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-base font-bold text-mcqc-dark flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4" /> Usuarios y accesos
-            </h2>
-            <p className="text-xs text-slate-500">Crea usuarios y gestiona su rol o estado de acceso.</p>
-          </div>
-          <button
-            type="button"
-            onClick={() => { setUserErr(null); setUserModal(true); }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-mcqc-petrol text-white rounded-lg hover:bg-mcqc-dark"
-          >
-            <UserPlus className="w-4 h-4" /> Crear usuario
-          </button>
+          <h2 className="text-base font-bold text-mcqc-dark flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4" /> Usuarios y accesos
+          </h2>
+          <p className="text-xs text-slate-500">
+            Los usuarios se crean en Supabase (Authentication → Users). Aquí defines el nombre con que aparecen como responsables de ofertas y proyectos, su rol y su estado. Al desactivar a alguien deja de aparecer en registros nuevos.
+          </p>
         </div>
 
-        {userErr && !userModal && <div className="p-3 text-sm bg-rose-50 text-rose-700 border border-rose-200 rounded-lg">{userErr}</div>}
+        {userErr && <div className="p-3 text-sm bg-rose-50 text-rose-700 border border-rose-200 rounded-lg">{userErr}</div>}
 
         <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg">
-          {users.map((u) => (
-            <div key={u.user_id} className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-sm">
-              <div className="min-w-0">
-                <p className={`font-medium truncate ${u.active === false ? 'text-slate-400' : 'text-mcqc-dark'}`}>
-                  {u.email || u.user_id}
-                </p>
+          {users.map((u) => {
+            const isSelf = u.user_id === currentUserId;
+            const inactive = u.active === false;
+            return (
+              <div key={u.user_id} className="p-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-sm">
+                <div className="min-w-0 flex-1 space-y-1">
+                  <input
+                    maxLength={60}
+                    placeholder="Nombre del responsable"
+                    value={nameDrafts[u.user_id] ?? u.full_name ?? ''}
+                    onChange={(e) => setNameDrafts((prev) => ({ ...prev, [u.user_id]: e.target.value }))}
+                    onBlur={() => commitName(u)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                    }}
+                    className={`${inputCls} ${inactive ? 'text-slate-400' : ''}`}
+                  />
+                  <p className="text-xs text-slate-500 truncate">
+                    {u.email || u.user_id}
+                    {isSelf && ' · tú'}
+                    {inactive && ' · Inactivo'}
+                  </p>
+                  {!u.full_name?.trim() && (
+                    <p className="text-xs text-amber-600">Sin nombre: no aparece como responsable.</p>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={u.role}
+                    disabled={isSelf}
+                    onChange={(e) => updateUserRow(u.user_id, { role: e.target.value as 'admin' | 'user' })}
+                    className="px-2.5 py-1 text-xs border border-slate-200 rounded-lg bg-white disabled:opacity-50"
+                  >
+                    <option value="user">Usuario</option>
+                    <option value="admin">Administrador</option>
+                  </select>
+                  <button
+                    type="button"
+                    disabled={isSelf}
+                    onClick={() => updateUserRow(u.user_id, { active: inactive })}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs bg-slate-100 hover:bg-slate-200 rounded-lg disabled:opacity-50"
+                  >
+                    <Power className="w-3 h-3" /> {inactive ? 'Activar' : 'Desactivar'}
+                  </button>
+                </div>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <select
-                  value={u.role}
-                  onChange={(e) => updateUserRow(u.user_id, { role: e.target.value as 'admin' | 'user' })}
-                  className="px-2.5 py-1 text-xs border border-slate-200 rounded-lg bg-white"
-                >
-                  <option value="user">Usuario</option>
-                  <option value="admin">Administrador</option>
-                </select>
-                <button
-                  type="button"
-                  onClick={() => updateUserRow(u.user_id, { active: u.active === false })}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs bg-slate-100 hover:bg-slate-200 rounded-lg"
-                >
-                  <Power className="w-3 h-3" /> {u.active === false ? 'Activar' : 'Desactivar'}
-                </button>
-              </div>
-            </div>
-          ))}
+            );
+          })}
           {users.length === 0 && <p className="p-4 text-sm text-slate-500 text-center">No hay usuarios listados.</p>}
         </div>
       </div>
-
-      <Modal open={userModal} onClose={() => setUserModal(false)} title="Crear nuevo usuario">
-        <form onSubmit={createUser} className="space-y-3">
-          {userErr && <div className="p-3 text-sm bg-rose-50 text-rose-700 border border-rose-200 rounded-lg">{userErr}</div>}
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">Correo electrónico *</label>
-            <input required type="email" value={uEmail} onChange={(e) => setUEmail(e.target.value)} placeholder="nombre@multiconsultores.com" className={inputCls} />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">Contraseña inicial * (mínimo 6 caracteres)</label>
-            <input required type="password" minLength={6} value={uPassword} onChange={(e) => setUPassword(e.target.value)} className={inputCls} />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">Rol</label>
-            <select value={uRole} onChange={(e) => setURole(e.target.value as 'admin' | 'user')} className={`${inputCls} bg-white`}>
-              <option value="user">Usuario</option>
-              <option value="admin">Administrador</option>
-            </select>
-          </div>
-          <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={() => setUserModal(false)} className="px-4 py-2 text-sm bg-slate-100 rounded-lg">Cancelar</button>
-            <button type="submit" disabled={savingUser} className="px-4 py-2 text-sm font-medium bg-mcqc-petrol text-white rounded-lg disabled:opacity-60">
-              {savingUser ? 'Creando...' : 'Crear usuario'}
-            </button>
-          </div>
-        </form>
-      </Modal>
 
       <Modal open={confirmRateModal !== null} onClose={() => setConfirmRateModal(null)} title="Confirmar cambio de tipo de cambio" maxWidth="sm">
         {confirmRateModal && (

@@ -386,10 +386,19 @@ function createSeedData(): DbState {
       {
         user_id: adminId,
         email: 'ftapia@multiconsultores.com',
+        full_name: 'Fran',
         role: 'admin',
         active: true,
         created_at: new Date().toISOString(),
       },
+      ...['Iveth', 'Ale', 'Deborah', 'Ana'].map((n) => ({
+        user_id: uid(),
+        email: `${n.toLowerCase()}@multiconsultores.com`,
+        full_name: n,
+        role: 'user',
+        active: true,
+        created_at: new Date().toISOString(),
+      })),
       {
         user_id: '99999999-9999-4999-8999-999999999902',
         email: 'iveth@multiconsultores.com',
