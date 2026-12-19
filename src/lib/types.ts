@@ -84,7 +84,71 @@ export const ADDRESS_TYPES: Record<Address['type'], string> = {
 };
 
 export const GEO_DEPARTMENTS = [
-  'Boaco', 'Carazo', 'Chinandega', 'Chontales', 'Estelí', 'Granada', 'Jinotega',
-  'León', 'Madriz', 'Managua', 'Masaya', 'Matagalpa', 'Nueva Segovia', 'Río San Juan', 'Rivas',
-  'RACCN', 'RACCS',
+  'Boaco',
+  'Carazo',
+  'Chinandega',
+  'Chontales',
+  'Estelí',
+  'Granada',
+  'Jinotega',
+  'León',
+  'Madriz',
+  'Managua',
+  'Masaya',
+  'Matagalpa',
+  'Nueva Segovia',
+  'Río San Juan',
+  'Rivas',
+  'RACCN',
+  'RACCS',
 ];
+export type PaymentReceiptStatus = 'vigente' | 'anulado';
+
+export type PaymentStatus =
+  | 'pendiente'
+  | 'parcialmente_pagada'
+  | 'pagada'
+  | 'anulada';
+
+export interface InvoicePaymentSummary {
+  invoice_id: string;
+  company: Company;
+  invoice_number: string;
+  invoice_date: string;
+  client_id: string | null;
+  legal_name: string | null;
+  invoice_total: number;
+  paid_total: number;
+  balance_due: number;
+  payment_status: PaymentStatus;
+}
+
+export interface PaymentReceipt {
+  id: string;
+  company: Company;
+  receipt_number: string;
+  invoice_id: string;
+  client_id: string;
+  receipt_date: string;
+  amount_received: number;
+  municipal_withholding: number;
+  income_tax_withholding: number;
+  total_applied: number;
+  reference: string | null;
+  notes: string | null;
+  status: PaymentReceiptStatus;
+  voided_at: string | null;
+  voided_by: string | null;
+  void_reason: string | null;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AccountsReceivableTotals {
+  mc_balance_due: number;
+  qc_balance_due: number;
+  total_balance_due: number;
+  pending_invoice_count: number;
+  partially_paid_invoice_count: number;
+}
