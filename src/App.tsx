@@ -14,7 +14,15 @@ import {
   type AppSettings,
   type OfferOwner,
 } from './lib/settings';
-import { DEPARTMENTS, type Client, type Company, type NormItem, type ServiceItem, type VoidReasonItem } from './lib/types';
+import {
+  DEPARTMENTS,
+  type Client,
+  type Company,
+  type NormItem,
+  type ServiceItem,
+  type VoidReasonItem,
+} from './lib/types';
+
 import Sidebar, { MODULES, type ModuleId } from './components/Sidebar';
 import Dashboard from './components/Dashboard';
 import Clients from './components/Clients';
@@ -27,7 +35,18 @@ import Invoices from './components/Invoices';
 import Improve from './components/Improve';
 import Ideas from './components/Ideas';
 import Admin from './components/Admin';
-import { Building2, ChevronRight, Lightbulb, Lock, LogOut, Mail, Plus } from 'lucide-react';
+import AccountsReceivable from './components/AccountsReceivable';
+import Receipts from './components/Receipts';
+import Retentions from './components/Retentions';
+import {
+  Building2,
+  ChevronRight,
+  Lightbulb,
+  Lock,
+  LogOut,
+  Mail,
+  Plus,
+} from 'lucide-react';
 
 export default function App() {
   const [session, setSession] = useState<Session | null>(null);
@@ -38,7 +57,9 @@ export default function App() {
   const [owners, setOwners] = useState<OfferOwner[]>(FALLBACK_OWNERS);
   const [services, setServices] = useState<ServiceItem[]>([]);
   const [norms, setNorms] = useState<NormItem[]>([]);
-  const [voidReasons, setVoidReasons] = useState<VoidReasonItem[]>(FALLBACK_VOID_REASONS);
+  const [voidReasons, setVoidReasons] = useState<VoidReasonItem[]>(
+    FALLBACK_VOID_REASONS
+  );
   const [isAdmin, setIsAdmin] = useState(false);
 
   const [email, setEmail] = useState('');
@@ -50,9 +71,10 @@ export default function App() {
   const [contactCount, setContactCount] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Disparadores rápidos desde Header / Prospectos / Improve
   const [offerDraft, setOfferDraft] = useState<OfferDraftRequest | null>(null);
+
   const [ideaNewToken, setIdeaNewToken] = useState(0);
+
   const [invoiceSearchRequest, setInvoiceSearchRequest] = useState<{
     token: number;
     company?: Company;
@@ -60,14 +82,29 @@ export default function App() {
   } | null>(null);
 
   async function loadClients() {
-    const { data, error } = await supabase.from('clients').select('*').order('legal_name');
-    if (error) setErrorMsg(error.message);
-    else setClients((data || []) as Client[]);
+    const { data, error } = await supabase
+      .from('clients')
+      .select('*')
+      .order('legal_name');
+
+    if (error) {
+      setErrorMsg(error.message);
+    } else {
+      setClients((data || []) as Client[]);
+    }
   }
 
   async function loadContactCount() {
-    const { count, error } = await supabase.from('client_contacts').select('*', { count: 'exact', head: true });
-    if (!error) setContactCount(count || 0);
+    const { count, error } = await supabase
+      .from('client_contacts')
+      .select('*', {
+        count: 'exact',
+        head: true,
+      });
+
+    if (!error) {
+      setContactCount(count || 0);
+    }
   }
 
   async function loadConfig(userId: string) {
@@ -79,6 +116,7 @@ export default function App() {
       fetchVoidReasons(),
       fetchIsAdmin(userId),
     ]);
+
     setSettings(s ?? FALLBACK_SETTINGS);
     setOwners(o ?? FALLBACK_OWNERS);
     setServices(svc ?? []);
@@ -88,35 +126,42 @@ export default function App() {
   }
 
   useEffect(() => {
-    supabase.auth.getSession().then(({ data: { session } }: { data: { session: Session | null } }) => {
-      setSession(session);
-      if (session) {
-        loadClients();
-        loadContactCount();
-        loadConfig(session.user.id);
-      }
-      setLoading(false);
-    });
+    supabase.auth
+      .getSession()
+      .then(({ data: { session } }: { data: { session: Session | null } }) => {
+        setSession(session);
 
-    const { data: listener } = supabase.auth.onAuthStateChange((_e: unknown, newSession: Session | null) => {
-      setSession(newSession);
-      if (newSession) {
-        loadClients();
-        loadContactCount();
-        loadConfig(newSession.user.id);
-      } else {
-        setClients([]);
-        setSelectedClient(null);
-        setContactCount(0);
-        setSettings(FALLBACK_SETTINGS);
-        setOwners(FALLBACK_OWNERS);
-        setServices([]);
-        setNorms([]);
-        setVoidReasons(FALLBACK_VOID_REASONS);
-        setIsAdmin(false);
-        setActiveModule('dashboard');
+        if (session) {
+          loadClients();
+          loadContactCount();
+          loadConfig(session.user.id);
+        }
+
+        setLoading(false);
+      });
+
+    const { data: listener } = supabase.auth.onAuthStateChange(
+      (_event: unknown, newSession: Session | null) => {
+        setSession(newSession);
+
+        if (newSession) {
+          loadClients();
+          loadContactCount();
+          loadConfig(newSession.user.id);
+        } else {
+          setClients([]);
+          setSelectedClient(null);
+          setContactCount(0);
+          setSettings(FALLBACK_SETTINGS);
+          setOwners(FALLBACK_OWNERS);
+          setServices([]);
+          setNorms([]);
+          setVoidReasons(FALLBACK_VOID_REASONS);
+          setIsAdmin(false);
+          setActiveModule('dashboard');
+        }
       }
-    });
+    );
 
     return () => listener.subscription.unsubscribe();
   }, []);
@@ -124,14 +169,17 @@ export default function App() {
   async function handleLogin(e: FormEvent) {
     e.preventDefault();
     setAuthError(null);
+
     if (isSupabaseConfigured && envProblem) {
       setAuthError(envProblem);
       return;
     }
+
     const { error } = await supabase.auth.signInWithPassword({
       email: email.trim() || 'ftapia@multiconsultores.com',
       password: password || 'demo123',
     });
+
     if (error) {
       setAuthError('Correo o contraseña incorrectos: ' + error.message);
     }
@@ -144,14 +192,22 @@ export default function App() {
 
   function openClientById(clientId: string) {
     const client = clients.find((c) => c.id === clientId);
+
     if (!client) return;
+
     setActiveModule('clientes');
     setSelectedClient(client);
   }
 
-  function triggerNewOffer(opts?: { clientId?: string; serviceId?: string; norms?: string[]; description?: string }) {
+  function triggerNewOffer(opts?: {
+    clientId?: string;
+    serviceId?: string;
+    norms?: string[];
+    description?: string;
+  }) {
     setActiveModule('ofertas');
     setSelectedClient(null);
+
     setOfferDraft({
       token: Date.now(),
       clientId: opts?.clientId,
@@ -164,12 +220,16 @@ export default function App() {
   function triggerNewIdea() {
     setActiveModule('ideas');
     setSelectedClient(null);
-    setIdeaNewToken((t) => t + 1);
+    setIdeaNewToken((token) => token + 1);
   }
 
-  function openInvoiceReference(opts: { company?: Company; invoiceNumber: string }) {
+  function openInvoiceReference(opts: {
+    company?: Company;
+    invoiceNumber: string;
+  }) {
     setActiveModule('facturacion');
     setSelectedClient(null);
+
     setInvoiceSearchRequest({
       token: Date.now(),
       company: opts.company,
@@ -177,53 +237,88 @@ export default function App() {
     });
   }
 
+  function openInvoiceFromAccountsReceivable(
+    company?: Company,
+    invoiceNumber?: string
+  ) {
+    setActiveModule('facturacion');
+    setSelectedClient(null);
+
+    setInvoiceSearchRequest({
+      token: Date.now(),
+      company,
+      query: invoiceNumber || '',
+    });
+  }
+
   if (loading) {
-    return <div className="min-h-screen flex items-center justify-center bg-mcqc-surface text-sm text-slate-500">Cargando OS...</div>;
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-mcqc-surface text-sm text-slate-500">
+        Cargando OS...
+      </div>
+    );
   }
 
   if (!session) {
     return (
-      <div className="min-h-screen bg-gradient-to-br from-mcqc-dark to-mcqc-petrol flex items-center justify-center p-4">
-        <div className="w-full max-w-sm bg-white rounded-2xl shadow-xl overflow-hidden">
-          <div className="bg-mcqc-dark p-6 text-white text-center">
+      <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-mcqc-dark to-mcqc-petrol p-4">
+        <div className="w-full max-w-sm overflow-hidden rounded-2xl bg-white shadow-xl">
+          <div className="bg-mcqc-dark p-6 text-center text-white">
             <h1 className="text-2xl font-bold">One OS</h1>
-            <p className="text-xs text-sky-200 mt-1">{import.meta.env.VITE_APP_VERSION || 'v1.0.0'}</p>
+
+            <p className="mt-1 text-xs text-sky-200">
+              {import.meta.env.VITE_APP_VERSION || 'v1.0.0'}
+            </p>
           </div>
-          <form onSubmit={handleLogin} className="p-6 space-y-4">
+
+          <form onSubmit={handleLogin} className="space-y-4 p-6">
             {authError && (
-              <div className="p-3 text-xs bg-rose-50 text-rose-700 border border-rose-200 rounded-lg">{authError}</div>
+              <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">
+                {authError}
+              </div>
             )}
+
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Correo</label>
+              <label className="mb-1 block text-xs font-medium text-slate-700">
+                Correo
+              </label>
+
               <div className="relative">
-                <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                <Mail className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+
                 <input
                   type="email"
                   required={isSupabaseConfigured}
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="usuario@multiconsultores.com"
-                  className="w-full pl-9 pr-3 py-2 border border-slate-200 rounded-lg text-sm"
+                  className="w-full rounded-lg border border-slate-200 py-2 pl-9 pr-3 text-sm"
                 />
               </div>
             </div>
+
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Contraseña</label>
+              <label className="mb-1 block text-xs font-medium text-slate-700">
+                Contraseña
+              </label>
+
               <div className="relative">
-                <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                <Lock className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+
                 <input
                   type="password"
                   required={isSupabaseConfigured}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••"
-                  className="w-full pl-9 pr-3 py-2 border border-slate-200 rounded-lg text-sm"
+                  className="w-full rounded-lg border border-slate-200 py-2 pl-9 pr-3 text-sm"
                 />
               </div>
             </div>
+
             <button
               type="submit"
-              className="w-full py-2.5 px-4 bg-mcqc-petrol hover:bg-mcqc-dark text-white font-semibold rounded-lg"
+              className="w-full rounded-lg bg-mcqc-petrol px-4 py-2.5 font-semibold text-white hover:bg-mcqc-dark"
             >
               Iniciar sesión
             </button>
@@ -233,43 +328,51 @@ export default function App() {
     );
   }
 
-  const activeClients = clients.filter((c) => c.status === 'active').length;
-  const currentModule = MODULES.find((m) => m.id === activeModule) ?? MODULES[0];
+  const activeClients = clients.filter(
+    (client) => client.status === 'active'
+  ).length;
+
+  const currentModule =
+    MODULES.find((module) => module.id === activeModule) ?? MODULES[0];
+
   const ActiveIcon = currentModule.icon;
 
   return (
     <div className="min-h-screen bg-mcqc-surface text-slate-800">
-      <header className="sticky top-0 z-40 bg-mcqc-dark text-white px-4 sm:px-6 h-14 flex items-center justify-between gap-4 border-b border-white/10">
-        <div className="flex items-center gap-2 min-w-0">
+      <header className="sticky top-0 z-40 flex h-14 items-center justify-between gap-4 border-b border-white/10 bg-mcqc-dark px-4 text-white sm:px-6">
+        <div className="flex min-w-0 items-center gap-2">
           <button
             type="button"
             onClick={() => handleSelectModule('dashboard')}
-            className="flex items-center gap-2 font-bold text-base shrink-0 hover:text-teal-300 transition-colors whitespace-nowrap"
+            className="flex shrink-0 items-center gap-2 whitespace-nowrap text-base font-bold transition-colors hover:text-teal-300"
             title="Ir al Dashboard"
           >
-            <Building2 className="w-5 h-5 text-teal-400" />
+            <Building2 className="h-5 w-5 text-teal-400" />
             <span>OS</span>
           </button>
 
-          <span className="text-white/30 select-none">/</span>
+          <span className="select-none text-white/30">/</span>
 
-          <div className="flex items-center gap-1.5 text-sm font-medium text-sky-100 min-w-0">
-            <ActiveIcon className="w-4 h-4 text-teal-300 shrink-0" />
+          <div className="flex min-w-0 items-center gap-1.5 text-sm font-medium text-sky-100">
+            <ActiveIcon className="h-4 w-4 shrink-0 text-teal-300" />
+
             {selectedClient && activeModule === 'clientes' ? (
               <button
                 type="button"
                 onClick={() => setSelectedClient(null)}
-                className="hover:text-white hover:underline truncate"
+                className="truncate hover:text-white hover:underline"
               >
                 {currentModule.label}
               </button>
             ) : (
               <span className="truncate">{currentModule.label}</span>
             )}
+
             {selectedClient && activeModule === 'clientes' && (
               <>
-                <ChevronRight className="w-3.5 h-3.5 text-white/40 shrink-0" />
-                <span className="truncate text-teal-300 font-semibold">
+                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-white/40" />
+
+                <span className="truncate font-semibold text-teal-300">
                   {selectedClient.trade_name || selectedClient.legal_name}
                 </span>
               </>
@@ -277,46 +380,65 @@ export default function App() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2 sm:gap-3 text-xs shrink-0">
+        <div className="flex shrink-0 items-center gap-2 text-xs sm:gap-3">
           <button
             type="button"
             onClick={() => triggerNewOffer()}
-            className="inline-flex items-center gap-1 px-3 py-1.5 bg-teal-500 hover:bg-teal-400 text-slate-950 font-semibold rounded-lg transition-colors whitespace-nowrap"
+            className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg bg-teal-500 px-3 py-1.5 font-semibold text-slate-950 transition-colors hover:bg-teal-400"
           >
-            <Plus className="w-3.5 h-3.5" />
+            <Plus className="h-3.5 w-3.5" />
+
             <span className="hidden sm:inline">Nueva Oferta</span>
+
             <span className="sm:hidden">Oferta</span>
           </button>
 
           <button
             type="button"
             onClick={triggerNewIdea}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-white/10 hover:bg-white/20 text-amber-200 font-medium rounded-lg transition-colors whitespace-nowrap"
+            className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg bg-white/10 px-2.5 py-1.5 font-medium text-amber-200 transition-colors hover:bg-white/20"
           >
-            <Lightbulb className="w-3.5 h-3.5 text-amber-300" />
+            <Lightbulb className="h-3.5 w-3.5 text-amber-300" />
+
             <span className="hidden sm:inline">Idea</span>
           </button>
 
-          <span className="hidden lg:inline text-sky-200 pl-2 border-l border-white/15">{session.user.email}</span>
+          <span className="hidden border-l border-white/15 pl-2 text-sky-200 lg:inline">
+            {session.user.email}
+          </span>
+
           <button
             type="button"
             onClick={() => supabase.auth.signOut()}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-white/10 hover:bg-white/20 rounded-lg transition-colors whitespace-nowrap"
+            className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg bg-white/10 px-2.5 py-1.5 transition-colors hover:bg-white/20"
             title="Cerrar sesión"
           >
-            <LogOut className="w-3.5 h-3.5" />
+            <LogOut className="h-3.5 w-3.5" />
+
             <span className="hidden sm:inline">Salir</span>
           </button>
         </div>
       </header>
 
       <div className="flex">
-        <Sidebar active={activeModule} onSelect={handleSelectModule} isAdmin={isAdmin} />
-        <main className="flex-1 min-w-0 max-w-6xl mx-auto p-4 sm:p-6 space-y-5">
+        <Sidebar
+          active={activeModule}
+          onSelect={handleSelectModule}
+          isAdmin={isAdmin}
+        />
+
+        <main className="mx-auto min-w-0 max-w-6xl flex-1 space-y-5 p-4 sm:p-6">
           {errorMsg && (
-            <div className="p-3 text-sm bg-rose-50 text-rose-700 border border-rose-200 rounded-lg flex justify-between">
+            <div className="flex justify-between rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">
               <span>{errorMsg}</span>
-              <button type="button" onClick={() => setErrorMsg(null)} className="underline text-xs">Cerrar</button>
+
+              <button
+                type="button"
+                onClick={() => setErrorMsg(null)}
+                className="text-xs underline"
+              >
+                Cerrar
+              </button>
             </div>
           )}
 
@@ -374,10 +496,26 @@ export default function App() {
               voidReasons={voidReasons}
               searchRequest={invoiceSearchRequest}
             />
+          ) : activeModule === 'cuentas_por_cobrar' ? (
+            <AccountsReceivable
+              onOpenInvoices={openInvoiceFromAccountsReceivable}
+            />
+          ) : activeModule === 'recibos' ? (
+            <Receipts isAdmin={isAdmin} />
+          ) : activeModule === 'retenciones' ? (
+            <Retentions isAdmin={isAdmin} />
           ) : activeModule === 'improve' ? (
-            <Improve clients={clients} isAdmin={isAdmin} onOpenInvoice={openInvoiceReference} />
+            <Improve
+              clients={clients}
+              isAdmin={isAdmin}
+              onOpenInvoice={openInvoiceReference}
+            />
           ) : activeModule === 'ideas' ? (
-            <Ideas isAdmin={isAdmin} userId={session.user.id} openNewToken={ideaNewToken} />
+            <Ideas
+              isAdmin={isAdmin}
+              userId={session.user.id}
+              openNewToken={ideaNewToken}
+            />
           ) : activeModule === 'admin' && isAdmin ? (
             <Admin
               settings={settings}
