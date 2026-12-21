@@ -7,7 +7,7 @@ import type { Company } from '../lib/types';
 type Currency = 'NIO' | 'USD';
 type PaymentMethod = 'transferencia' | 'cheque' | 'efectivo';
 type RetentionStatus = 'pendiente' | 'recibida';
-type TransferBank = 'BANPRO' | 'AVANZ';
+type TransferBank = 'BANPRO' | 'AVANZ' | 'N/D';
 
 type CheckIssuerBank =
   | 'BAC'
@@ -16,7 +16,8 @@ type CheckIssuerBank =
   | 'LAFISE'
   | 'BDF'
   | 'FICOHSA'
-  | 'BCN';
+  | 'BCN'
+  | 'N/D';
 
 interface PaymentInvoice {
   id: string;
@@ -298,7 +299,7 @@ export default function PaymentReceiptForm({
         transfer_currency: existingReceipt.transfer_currency,
 
         check_issuer_bank: existingReceipt.check_issuer_bank,
-        check_number: existingReceipt.check_number,
+        check_number: existingReceipt.check_number ?? '',
 
         check_deposit_bank: existingReceipt.check_deposit_bank,
 
@@ -592,10 +593,6 @@ export default function PaymentReceiptForm({
         return 'Selecciona el banco emisor del cheque.';
       }
 
-      if (!form.check_number.trim()) {
-        return 'Escribe el número de cheque.';
-      }
-
       if (!form.check_deposit_bank) {
         return 'Selecciona el banco donde se depositó.';
       }
@@ -732,7 +729,9 @@ export default function PaymentReceiptForm({
           : null,
 
       check_number:
-        form.payment_method === 'cheque' ? form.check_number.trim() : null,
+        form.payment_method === 'cheque'
+          ? form.check_number.trim() || null
+          : null,
 
       check_deposit_bank:
         form.payment_method === 'cheque'
@@ -1421,6 +1420,7 @@ export default function PaymentReceiptForm({
                 <option value="">Selecciona el banco</option>
                 <option value="BANPRO">Banpro</option>
                 <option value="AVANZ">Avanz</option>
+                <option value="N/D">N/D</option>
               </select>
             </label>
 
@@ -1479,12 +1479,16 @@ export default function PaymentReceiptForm({
                 <option value="BDF">BDF</option>
                 <option value="FICOHSA">Ficohsa</option>
                 <option value="BCN">BCN</option>
+                <option value="N/D">N/D</option>
               </select>
             </label>
 
             <label>
               <span className="mb-1 block text-sm font-medium">
-                Número de cheque *
+                Número de cheque
+                <span className="ml-1 text-xs font-normal text-slate-500">
+                  (opcional)
+                </span>
               </span>
 
               <input
@@ -1514,6 +1518,7 @@ export default function PaymentReceiptForm({
                 <option value="">Selecciona el banco</option>
                 <option value="BANPRO">Banpro</option>
                 <option value="AVANZ">Avanz</option>
+                <option value="N/D">N/D</option>
               </select>
             </label>
 
