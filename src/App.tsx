@@ -427,7 +427,7 @@ export default function App() {
           isAdmin={isAdmin}
         />
 
-        <main className="mx-auto min-w-0 max-w-6xl flex-1 space-y-5 p-4 sm:p-6">
+        <main className="mx-auto w-full min-w-0 max-w-[1600px] flex-1 space-y-5 px-4 py-5 sm:px-6 lg:px-8 xl:px-10">
           {errorMsg && (
             <div className="flex justify-between rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">
               <span>{errorMsg}</span>
