@@ -1,16 +1,15 @@
-name: Subir OneOS a Bluehost
+name: Subir MCQC One a Bluehost
 
 on:
   release:
     types: [published]
-  workflow_dispatch:
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Descargar codigo del release
+      - name: Descargar codigo
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.release.tag_name }}
