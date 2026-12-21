@@ -12,6 +12,14 @@ interface AmountInputProps {
   onChange: (value: string, currency: Currency) => void;
 }
 
+function hasMaximumTwoDecimals(value: string): boolean {
+  return /^\d*(\.\d{0,2})?$/.test(value);
+}
+
+function normalizeAmount(value: string): string {
+  return value.replace(',', '.');
+}
+
 export default function AmountInput({
   value,
   currency,
@@ -20,20 +28,31 @@ export default function AmountInput({
   required,
   onChange,
 }: AmountInputProps) {
-  const lastSwitch = useRef<{ from: Currency; valueBefore: string; valueAfter: string } | null>(null);
+  const lastSwitch = useRef<{
+    from: Currency;
+    valueBefore: string;
+    valueAfter: string;
+  } | null>(null);
 
   function switchTo(next: Currency) {
     if (next === currency) return;
 
     const prev = lastSwitch.current;
+
     if (prev && prev.from === next && prev.valueAfter === value) {
-      lastSwitch.current = { from: currency, valueBefore: value, valueAfter: prev.valueBefore };
+      lastSwitch.current = {
+        from: currency,
+        valueBefore: value,
+        valueAfter: prev.valueBefore,
+      };
+
       onChange(prev.valueBefore, next);
       return;
     }
 
     const num = Number(value);
     let result = value;
+
     if (value.trim() !== '' && Number.isFinite(num) && num >= 0) {
       const converted =
         next === 'NIO'
@@ -41,29 +60,53 @@ export default function AmountInput({
             ? usdToNioRound(num, rate)
             : usdToNio(num, rate)
           : nioToUsd(num, rate);
-      result = String(converted);
-      lastSwitch.current = { from: currency, valueBefore: value, valueAfter: result };
+
+      result = converted.toFixed(2);
+
+      lastSwitch.current = {
+        from: currency,
+        valueBefore: value,
+        valueAfter: result,
+      };
     }
+
     onChange(result, next);
+  }
+
+  function handleChange(valueFromInput: string) {
+    const normalized = normalizeAmount(valueFromInput);
+
+    if (!hasMaximumTwoDecimals(normalized)) {
+      return;
+    }
+
+    onChange(normalized, currency);
   }
 
   return (
     <div className="flex gap-2">
-      <div className="inline-flex shrink-0 rounded-lg border border-slate-200 overflow-hidden" role="group" aria-label="Moneda del monto">
+      <div
+        className="inline-flex shrink-0 overflow-hidden rounded-lg border border-slate-200"
+        role="group"
+        aria-label="Moneda del monto"
+      >
         {(['USD', 'NIO'] as const).map((c) => (
           <button
             key={c}
             type="button"
             aria-pressed={c === currency}
             onClick={() => switchTo(c)}
-            className={`px-3 py-2 text-sm font-medium whitespace-nowrap transition-colors ${
-              c === currency ? 'bg-mcqc-petrol text-white' : 'bg-white text-slate-600 hover:bg-slate-50'
+            className={`whitespace-nowrap px-3 py-2 text-sm font-medium transition-colors ${
+              c === currency
+                ? 'bg-mcqc-petrol text-white'
+                : 'bg-white text-slate-600 hover:bg-slate-50'
             }`}
           >
             {c === 'USD' ? 'US$' : 'C$'}
           </button>
         ))}
       </div>
+
       <input
         required={required}
         type="number"
@@ -72,8 +115,8 @@ export default function AmountInput({
         inputMode="decimal"
         placeholder={currency === 'USD' ? 'Monto en US$ *' : 'Monto en C$ *'}
         value={value}
-        onChange={(e) => onChange(e.target.value, currency)}
-        className="w-full min-w-0 px-3 py-2 text-sm border border-slate-200 rounded-lg font-mono tabular-nums"
+        onChange={(event) => handleChange(event.target.value)}
+        className="w-full min-w-0 rounded-lg border border-slate-200 px-3 py-2 font-mono text-sm tabular-nums"
       />
     </div>
   );

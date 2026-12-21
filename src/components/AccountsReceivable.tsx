@@ -18,6 +18,7 @@ interface InvoicePaymentSummary {
   client_id: string | null;
   legal_name: string | null;
   invoice_total: number;
+  subtotal_nio: number;
   paid_total: number;
   balance_due: number;
   payment_status: PaymentStatus;
@@ -73,7 +74,7 @@ export default function AccountsReceivable({
     setLoading(true);
     setPageError(null);
 
-    const [summaryResult, settingsResult] = await Promise.all([
+    const [summaryResult, settingsResult, invoicesResult] = await Promise.all([
       supabase.from('invoice_payment_summary').select('*'),
 
       supabase
@@ -81,6 +82,8 @@ export default function AccountsReceivable({
         .select('exchange_rate')
         .eq('id', 1)
         .maybeSingle(),
+
+      supabase.from('invoices').select('id, subtotal_nio'),
     ]);
 
     if (settingsResult.data?.exchange_rate) {
@@ -98,6 +101,22 @@ export default function AccountsReceivable({
       return;
     }
 
+    if (invoicesResult.error) {
+      setPageError(
+        `No se pudieron cargar los subtotales: ${invoicesResult.error.message}`
+      );
+      setRows([]);
+      setLoading(false);
+      return;
+    }
+
+    const subtotalByInvoice = new Map<string, number>(
+      (invoicesResult.data || []).map((invoice: any) => [
+        invoice.id,
+        Number(invoice.subtotal_nio || 0),
+      ])
+    );
+
     const normalized = (summaryResult.data || []).map((row: any) => ({
       invoice_id: row.invoice_id,
       company: row.company,
@@ -106,6 +125,7 @@ export default function AccountsReceivable({
       client_id: row.client_id,
       legal_name: row.legal_name,
       invoice_total: Number(row.invoice_total || 0),
+      subtotal_nio: Number(subtotalByInvoice.get(row.invoice_id) || 0),
       paid_total: Number(row.paid_total || 0),
       balance_due: Number(row.balance_due || 0),
       payment_status: row.payment_status,
@@ -230,9 +250,6 @@ export default function AccountsReceivable({
 
     return 'bg-rose-100 text-rose-700';
   }
-
-  const inputClass =
-    'w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-mcqc-petrol';
 
   return (
     <div className="space-y-5">
@@ -514,6 +531,7 @@ export default function AccountsReceivable({
               client_id: selectedInvoice.client_id,
               legal_name: selectedInvoice.legal_name,
               invoice_total: selectedInvoice.invoice_total,
+              subtotal_nio: selectedInvoice.subtotal_nio,
               balance_due: selectedInvoice.balance_due,
             }}
             exchangeRate={exchangeRate}

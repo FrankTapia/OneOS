@@ -1,13 +1,22 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Ban, Download, RefreshCw, Search, ArrowUpDown } from 'lucide-react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import {
+  ArrowUpDown,
+  Ban,
+  Download,
+  Pencil,
+  RefreshCw,
+  Search,
+} from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { fmtDate, nio, usd } from '../lib/format';
+import DateInput from './DateInput';
 import Modal from './Modal';
 import type { Company } from '../lib/types';
 
 type RetentionType = 'ir' | 'municipal';
 type DocumentStatus = 'pendiente' | 'recibida' | 'anulada';
-
+type Currency = 'NIO' | 'USD';
+type PendingReason = 'por_recibir' | 'por_retirar';
 type SortOption = 'date_desc' | 'invoice_desc' | 'amount_desc';
 
 interface RetentionRow {
@@ -20,18 +29,32 @@ interface RetentionRow {
   legal_name: string;
   retention_type: RetentionType;
   amount: number;
-  currency: 'NIO' | 'USD';
+  currency: Currency;
   exchange_rate: number;
   amount_nio: number;
   document_code: string | null;
   municipality: string | null;
   document_status: DocumentStatus;
-  pending_reason: 'por_recibir' | 'por_retirar' | null;
+  pending_reason: PendingReason | null;
   retention_date: string | null;
   received_date: string | null;
   voided_at: string | null;
   void_reason: string | null;
   notes: string | null;
+}
+
+interface EditForm {
+  retention_type: RetentionType;
+  amount: string;
+  currency: Currency;
+  exchange_rate: string;
+  document_code: string;
+  municipality: string;
+  document_status: DocumentStatus;
+  pending_reason: PendingReason;
+  retention_date: string;
+  received_date: string;
+  notes: string;
 }
 
 interface RetentionsProps {
@@ -40,7 +63,7 @@ interface RetentionsProps {
 
 const TYPE_LABELS: Record<RetentionType, string> = {
   ir: 'IR 2%',
-  municipal: 'Municipal 1%',
+  municipal: 'MN 1%',
 };
 
 const STATUS_LABELS: Record<DocumentStatus, string> = {
@@ -49,7 +72,24 @@ const STATUS_LABELS: Record<DocumentStatus, string> = {
   anulada: 'Anulada',
 };
 
-function compareInvoiceNumbersDesc(first: string, second: string): number {
+const inputClass =
+  'w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-mcqc-petrol';
+
+const emptyEditForm = (): EditForm => ({
+  retention_type: 'ir',
+  amount: '',
+  currency: 'NIO',
+  exchange_rate: '',
+  document_code: '',
+  municipality: '',
+  document_status: 'pendiente',
+  pending_reason: 'por_recibir',
+  retention_date: '',
+  received_date: '',
+  notes: '',
+});
+
+function compareInvoiceNumbersDesc(first: string, second: string) {
   if (/^\d+$/.test(first) && /^\d+$/.test(second)) {
     return Number(second) - Number(first);
   }
@@ -64,24 +104,62 @@ function formatOriginalAmount(row: RetentionRow): string {
   return row.currency === 'USD' ? usd(row.amount) : nio(row.amount);
 }
 
+function formatAmountCell(row: RetentionRow) {
+  const original = formatOriginalAmount(row);
+  const sameCurrency =
+    row.currency === 'NIO' &&
+    Math.abs(row.amount - row.amount_nio) < 0.005;
+
+  return {
+    original,
+    equivalent: sameCurrency ? null : nio(row.amount_nio),
+  };
+}
+
+function statusClass(status: DocumentStatus): string {
+  if (status === 'recibida') {
+    return 'bg-emerald-100 text-emerald-700';
+  }
+
+  if (status === 'anulada') {
+    return 'bg-slate-200 text-slate-600';
+  }
+
+  return 'bg-amber-100 text-amber-700';
+}
+
+function validMoney(value: string): boolean {
+  return /^\d*(\.\d{0,2})?$/.test(value);
+}
+
 export default function Retentions({ isAdmin }: RetentionsProps) {
   const [rows, setRows] = useState<RetentionRow[]>([]);
   const [company, setCompany] = useState<Company>('MC');
   const [loading, setLoading] = useState(true);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] =
+    useState<string | null>(null);
 
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'todos' | DocumentStatus>(
-    'todos'
-  );
-  const [typeFilter, setTypeFilter] = useState<'todos' | RetentionType>(
-    'todos'
-  );
+  const [statusFilter, setStatusFilter] = useState<
+    'todos' | DocumentStatus
+  >('todos');
+  const [typeFilter, setTypeFilter] = useState<
+    'todos' | RetentionType
+  >('todos');
+  const [sortOption, setSortOption] =
+    useState<SortOption>('date_desc');
 
-  const [sortOption, setSortOption] = useState<SortOption>('date_desc');
+  const [editModalOpen, setEditModalOpen] = useState(false);
+  const [editTarget, setEditTarget] =
+    useState<RetentionRow | null>(null);
+  const [editForm, setEditForm] = useState<EditForm>(
+    emptyEditForm()
+  );
+  const [editSaving, setEditSaving] = useState(false);
 
   const [voidModalOpen, setVoidModalOpen] = useState(false);
-  const [voidTarget, setVoidTarget] = useState<RetentionRow | null>(null);
+  const [voidTarget, setVoidTarget] =
+    useState<RetentionRow | null>(null);
   const [voidReason, setVoidReason] = useState('');
   const [voidSaving, setVoidSaving] = useState(false);
 
@@ -91,8 +169,7 @@ export default function Retentions({ isAdmin }: RetentionsProps) {
 
     const { data, error } = await supabase
       .from('retention_documents')
-      .select(
-        `
+      .select(`
         id,
         invoice_id,
         client_id,
@@ -111,15 +188,9 @@ export default function Retentions({ isAdmin }: RetentionsProps) {
         voided_at,
         void_reason,
         notes,
-        invoices (
-          company,
-          invoice_number
-        ),
-        clients (
-          legal_name
-        )
-      `
-      )
+        invoices ( company, invoice_number ),
+        clients ( legal_name )
+      `)
       .order('retention_date', { ascending: false })
       .order('created_at', { ascending: false });
 
@@ -130,29 +201,33 @@ export default function Retentions({ isAdmin }: RetentionsProps) {
       return;
     }
 
-    const normalized: RetentionRow[] = (data || []).map((row: any) => ({
-      id: row.id,
-      company: row.invoices?.company,
-      invoice_id: row.invoice_id,
-      client_id: row.client_id,
-      receipt_id: row.receipt_id,
-      invoice_number: String(row.invoices?.invoice_number || '—'),
-      legal_name: row.clients?.legal_name || '—',
-      retention_type: row.retention_type,
-      amount: Number(row.amount || 0),
-      currency: row.currency,
-      exchange_rate: Number(row.exchange_rate || 0),
-      amount_nio: Number(row.amount_nio || 0),
-      document_code: row.document_code,
-      municipality: row.municipality,
-      document_status: row.document_status,
-      pending_reason: row.pending_reason,
-      retention_date: row.retention_date,
-      received_date: row.received_date,
-      voided_at: row.voided_at,
-      void_reason: row.void_reason,
-      notes: row.notes,
-    }));
+    const normalized: RetentionRow[] = (data || []).map(
+      (row: any) => ({
+        id: row.id,
+        company: row.invoices?.company,
+        invoice_id: row.invoice_id,
+        client_id: row.client_id,
+        receipt_id: row.receipt_id,
+        invoice_number: String(
+          row.invoices?.invoice_number || '—'
+        ),
+        legal_name: row.clients?.legal_name || '—',
+        retention_type: row.retention_type,
+        amount: Number(row.amount || 0),
+        currency: row.currency,
+        exchange_rate: Number(row.exchange_rate || 0),
+        amount_nio: Number(row.amount_nio || 0),
+        document_code: row.document_code,
+        municipality: row.municipality,
+        document_status: row.document_status,
+        pending_reason: row.pending_reason,
+        retention_date: row.retention_date,
+        received_date: row.received_date,
+        voided_at: row.voided_at,
+        void_reason: row.void_reason,
+        notes: row.notes,
+      })
+    );
 
     setRows(normalized);
     setLoading(false);
@@ -171,11 +246,17 @@ export default function Retentions({ isAdmin }: RetentionsProps) {
     const query = search.trim().toLowerCase();
 
     const result = companyRows.filter((row) => {
-      if (statusFilter !== 'todos' && row.document_status !== statusFilter) {
+      if (
+        statusFilter !== 'todos' &&
+        row.document_status !== statusFilter
+      ) {
         return false;
       }
 
-      if (typeFilter !== 'todos' && row.retention_type !== typeFilter) {
+      if (
+        typeFilter !== 'todos' &&
+        row.retention_type !== typeFilter
+      ) {
         return false;
       }
 
@@ -202,14 +283,20 @@ export default function Retentions({ isAdmin }: RetentionsProps) {
         );
       }
 
-      return (second.retention_date || '').localeCompare(
-        first.retention_date || ''
-      );
+      return (
+        second.retention_date || ''
+      ).localeCompare(first.retention_date || '');
     });
-  }, [companyRows, search, statusFilter, typeFilter, sortOption]);
+  }, [
+    companyRows,
+    search,
+    statusFilter,
+    typeFilter,
+    sortOption,
+  ]);
 
-  const companyCount = (selectedCompany: Company) =>
-    rows.filter((row) => row.company === selectedCompany).length;
+  const companyCount = (value: Company) =>
+    rows.filter((row) => row.company === value).length;
 
   const pendingCount = companyRows.filter(
     (row) => row.document_status === 'pendiente'
@@ -231,6 +318,141 @@ export default function Retentions({ isAdmin }: RetentionsProps) {
     .filter((row) => row.document_status === 'recibida')
     .reduce((sum, row) => sum + row.amount_nio, 0);
 
+  function openEditModal(row: RetentionRow) {
+    setEditTarget(row);
+
+    setEditForm({
+      retention_type: row.retention_type,
+      amount: row.amount.toFixed(2),
+      currency: row.currency,
+      exchange_rate: row.exchange_rate.toFixed(4),
+      document_code: row.document_code || '',
+      municipality: row.municipality || '',
+      document_status: row.document_status,
+      pending_reason: row.pending_reason || 'por_recibir',
+      retention_date: row.retention_date || '',
+      received_date: row.received_date || '',
+      notes: row.notes || '',
+    });
+
+    setErrorMessage(null);
+    setEditModalOpen(true);
+  }
+
+  function setEditField<K extends keyof EditForm>(
+    field: K,
+    value: EditForm[K]
+  ) {
+    setEditForm((current) => ({
+      ...current,
+      [field]: value,
+    }));
+  }
+
+  async function saveEdit(
+    event: FormEvent<HTMLFormElement>
+  ) {
+    event.preventDefault();
+
+    if (!editTarget) return;
+
+    setErrorMessage(null);
+
+    const amountText = editForm.amount.replace(',', '.');
+    const rateText = editForm.exchange_rate.replace(',', '.');
+    const amount = Number(amountText);
+    const rate = Number(rateText);
+
+    if (
+      !validMoney(amountText) ||
+      !Number.isFinite(amount) ||
+      amount < 0
+    ) {
+      setErrorMessage(
+        'El monto debe tener máximo dos decimales.'
+      );
+      return;
+    }
+
+    if (!Number.isFinite(rate) || rate <= 0) {
+      setErrorMessage(
+        'El tipo de cambio debe ser mayor que cero.'
+      );
+      return;
+    }
+
+    if (
+      editForm.document_status === 'recibida' &&
+      !editForm.document_code.trim()
+    ) {
+      setErrorMessage(
+        'El código de constancia es obligatorio.'
+      );
+      return;
+    }
+
+    if (
+      editForm.document_status === 'recibida' &&
+      !editForm.retention_date
+    ) {
+      setErrorMessage(
+        'La fecha de retención es obligatoria.'
+      );
+      return;
+    }
+
+    if (
+      editForm.retention_type === 'municipal' &&
+      !editForm.municipality.trim()
+    ) {
+      setErrorMessage(
+        'El municipio es obligatorio para MN.'
+      );
+      return;
+    }
+
+    setEditSaving(true);
+
+    const { error } = await supabase
+      .from('retention_documents')
+      .update({
+        retention_type: editForm.retention_type,
+        amount,
+        currency: editForm.currency,
+        exchange_rate: rate,
+        document_code:
+          editForm.document_status === 'recibida'
+            ? editForm.document_code.trim()
+            : null,
+        municipality:
+          editForm.retention_type === 'municipal'
+            ? editForm.municipality.trim()
+            : null,
+        document_status: editForm.document_status,
+        pending_reason:
+          editForm.document_status === 'pendiente'
+            ? editForm.pending_reason
+            : null,
+        retention_date:
+          editForm.retention_date || null,
+        received_date:
+          editForm.received_date || null,
+        notes: editForm.notes.trim() || null,
+      })
+      .eq('id', editTarget.id);
+
+    setEditSaving(false);
+
+    if (error) {
+      setErrorMessage(error.message);
+      return;
+    }
+
+    setEditModalOpen(false);
+    setEditTarget(null);
+    await loadRetentions();
+  }
+
   function openVoidModal(row: RetentionRow) {
     setVoidTarget(row);
     setVoidReason('');
@@ -248,10 +470,13 @@ export default function Retentions({ isAdmin }: RetentionsProps) {
       return;
     }
 
-    const { data: userData } = await supabase.auth.getUser();
+    const { data: userData } =
+      await supabase.auth.getUser();
 
     if (!userData.user) {
-      setErrorMessage('No se encontró el usuario autenticado.');
+      setErrorMessage(
+        'No se encontró el usuario autenticado.'
+      );
       return;
     }
 
@@ -337,33 +562,20 @@ export default function Retentions({ isAdmin }: RetentionsProps) {
     URL.revokeObjectURL(url);
   }
 
-  function statusClass(status: DocumentStatus): string {
-    if (status === 'recibida') {
-      return 'bg-emerald-100 text-emerald-700';
-    }
-
-    if (status === 'anulada') {
-      return 'bg-slate-200 text-slate-600';
-    }
-
-    return 'bg-amber-100 text-amber-700';
-  }
-
-  const inputClass =
-    'w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-mcqc-petrol';
-
   return (
     <div className="space-y-5">
       <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
         <div>
-          <h1 className="text-2xl font-bold text-mcqc-dark">Retenciones</h1>
+          <h1 className="text-2xl font-bold text-mcqc-dark">
+            Retenciones
+          </h1>
 
           <p className="text-sm text-slate-500">
             Control de constancias IR y municipales.
           </p>
         </div>
 
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <button
             type="button"
             onClick={exportCsv}
@@ -445,41 +657,55 @@ export default function Retentions({ isAdmin }: RetentionsProps) {
         <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-xs tabular-nums text-slate-500">
           <span>{pendingCount} pendientes</span>
           <span>{receivedCount} recibidas</span>
-          <span className="text-rose-700">{voidedCount} anuladas</span>
+          <span className="text-rose-700">
+            {voidedCount} anuladas
+          </span>
           <span>Pendiente {nio(pendingAmount)}</span>
           <span className="font-semibold text-mcqc-dark">
             Recibido {nio(receivedAmount)}
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
-          <label className="text-sm text-slate-600">Tipo</label>
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <label className="flex items-center gap-2 text-sm text-slate-600">
+            <span>Tipo</span>
 
-          <select
-            value={typeFilter}
-            onChange={(event) =>
-              setTypeFilter(event.target.value as 'todos' | RetentionType)
-            }
-            className={inputClass}
-          >
-            <option value="todos">Todas</option>
-            <option value="ir">IR 2%</option>
-            <option value="municipal">Municipal 1%</option>
-          </select>
+            <select
+              value={typeFilter}
+              onChange={(event) =>
+                setTypeFilter(
+                  event.target.value as 'todos' | RetentionType
+                )
+              }
+              className={inputClass}
+            >
+              <option value="todos">Todas</option>
+              <option value="ir">IR 2%</option>
+              <option value="municipal">MN 1%</option>
+            </select>
+          </label>
 
-          <ArrowUpDown size={15} className="text-slate-500" />
+          <label className="flex items-center gap-2 text-sm text-slate-600">
+            <ArrowUpDown size={15} />
 
-          <select
-            value={sortOption}
-            onChange={(event) =>
-              setSortOption(event.target.value as SortOption)
-            }
-            className={inputClass}
-          >
-            <option value="date_desc">Fecha más reciente</option>
-            <option value="invoice_desc">Factura descendente</option>
-            <option value="amount_desc">Monto mayor a menor</option>
-          </select>
+            <span>Ordenar</span>
+
+            <select
+              value={sortOption}
+              onChange={(event) =>
+                setSortOption(event.target.value as SortOption)
+              }
+              className={inputClass}
+            >
+              <option value="date_desc">Fecha más reciente</option>
+              <option value="invoice_desc">
+                Factura descendente
+              </option>
+              <option value="amount_desc">
+                Monto mayor a menor
+              </option>
+            </select>
+          </label>
         </div>
       </div>
 
@@ -490,163 +716,473 @@ export default function Retentions({ isAdmin }: RetentionsProps) {
       )}
 
       <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
-        <div className="overflow-x-auto">
-          <table className="min-w-[1350px] w-full text-sm">
-            <thead className="bg-slate-50 text-left text-xs uppercase text-slate-500">
-              <tr>
-                <th className="px-4 py-3">Factura</th>
-                <th className="px-4 py-3">Cliente</th>
-                <th className="px-4 py-3">Tipo</th>
-                <th className="px-4 py-3 text-right">Monto original</th>
-                <th className="px-4 py-3 text-right">Equivalente C$</th>
-                <th className="px-4 py-3">Constancia</th>
-                <th className="px-4 py-3">Municipio</th>
-                <th className="px-4 py-3">Estado</th>
-                <th className="px-4 py-3">Fechas</th>
-                <th className="px-4 py-3">Acciones</th>
-              </tr>
-            </thead>
+        <table className="w-full table-fixed text-xs">
+          <colgroup>
+            <col style={{ width: '8%' }} />
+            <col style={{ width: '27%' }} />
+            <col style={{ width: '7%' }} />
+            <col style={{ width: '12%' }} />
+            <col style={{ width: '11%' }} />
+            <col style={{ width: '8%' }} />
+            <col style={{ width: '8%' }} />
+            <col style={{ width: '11%' }} />
+            <col style={{ width: '8%' }} />
+          </colgroup>
 
-            <tbody className="divide-y divide-slate-100">
-              {filteredRows.map((row) => {
-                const isReceived = row.document_status === 'recibida';
+          <thead className="bg-slate-50 text-left text-xs uppercase text-slate-500">
+            <tr>
+              <th className="whitespace-nowrap px-2 py-3">Factura</th>
+              <th className="px-2 py-3">Cliente</th>
+              <th className="whitespace-nowrap px-2 py-3">Tipo</th>
+              <th className="whitespace-nowrap px-2 py-3 text-right">
+                Monto
+              </th>
+              <th className="whitespace-nowrap px-2 py-3">
+                Constancia
+              </th>
+              <th className="whitespace-nowrap px-2 py-3">
+                Municipio
+              </th>
+              <th className="whitespace-nowrap px-2 py-3">Estado</th>
+              <th className="whitespace-nowrap px-2 py-3">Fechas</th>
+              <th className="whitespace-nowrap px-2 py-3">
+                Acciones
+              </th>
+            </tr>
+          </thead>
 
-                return (
-                  <tr key={row.id} className="hover:bg-slate-50">
-                    <td className="px-4 py-3">
-                      <div className="font-mono font-semibold text-mcqc-dark">
-                        {row.invoice_number}
+          <tbody className="divide-y divide-slate-100">
+            {filteredRows.map((row) => {
+              const isReceived =
+                row.document_status === 'recibida';
+
+              const amounts = formatAmountCell(row);
+
+              return (
+                <tr key={row.id} className="hover:bg-slate-50">
+                  <td className="break-words px-2 py-3">
+                    <div className="font-mono font-semibold text-mcqc-dark">
+                      {row.invoice_number}
+                    </div>
+
+                    <div className="text-xs text-slate-500">
+                      {row.company}
+                    </div>
+                  </td>
+
+                  <td className="break-words px-2 py-3 font-medium text-slate-700">
+                    {row.legal_name}
+                  </td>
+
+                  <td className="px-2 py-3 align-top">
+                    <span
+                      className={`rounded-full px-2 py-1 text-xs font-semibold ${
+                        row.retention_type === 'ir'
+                          ? 'bg-purple-100 text-purple-700'
+                          : 'bg-blue-100 text-blue-700'
+                      }`}
+                    >
+                      {TYPE_LABELS[row.retention_type]}
+                    </span>
+                  </td>
+
+                  <td className="px-2 py-3 align-top text-right font-mono text-xs">
+                    <div className="font-semibold text-slate-700">
+                      {amounts.original}
+                    </div>
+
+                    {amounts.equivalent && (
+                      <div className="text-slate-500">
+                        {amounts.equivalent}
                       </div>
+                    )}
+                  </td>
 
-                      <div className="text-xs text-slate-500">
-                        {row.company}
+                  <td className="px-2 py-3 align-top">
+                    <div className="font-mono text-slate-700">
+                      {row.document_code || '—'}
+                    </div>
+
+                    {row.pending_reason && (
+                      <div className="text-xs text-amber-700">
+                        {row.pending_reason === 'por_retirar'
+                          ? 'Por retirar'
+                          : 'Por recibir'}
                       </div>
-                    </td>
+                    )}
+                  </td>
 
-                    <td className="px-4 py-3 font-medium text-slate-700">
-                      {row.legal_name}
-                    </td>
+                  <td className="px-2 py-3 align-top">
+                    {row.retention_type === 'municipal'
+                      ? row.municipality || '—'
+                      : '—'}
+                  </td>
 
-                    <td className="px-4 py-3">
-                      <span
-                        className={`rounded-full px-2 py-1 text-xs font-semibold ${
-                          row.retention_type === 'ir'
-                            ? 'bg-purple-100 text-purple-700'
-                            : 'bg-blue-100 text-blue-700'
-                        }`}
-                      >
-                        {TYPE_LABELS[row.retention_type]}
-                      </span>
-                    </td>
+                  <td className="px-2 py-3 align-top">
+                    <span
+                      className={`rounded-full px-2 py-1 text-xs font-semibold ${statusClass(
+                        row.document_status
+                      )}`}
+                    >
+                      {STATUS_LABELS[row.document_status]}
+                    </span>
 
-                    <td className="px-4 py-3 text-right font-mono text-slate-700">
-                      {formatOriginalAmount(row)}
-                    </td>
-
-                    <td className="px-4 py-3 text-right font-mono font-semibold text-slate-800">
-                      {nio(row.amount_nio)}
-                    </td>
-
-                    <td className="px-4 py-3">
-                      <div className="font-mono text-slate-700">
-                        {row.document_code || '—'}
+                    {row.void_reason && (
+                      <div className="mt-1 max-w-[180px] text-xs text-slate-500">
+                        {row.void_reason}
                       </div>
+                    )}
+                  </td>
 
-                      {row.pending_reason && (
-                        <div className="text-xs text-amber-700">
-                          {row.pending_reason === 'por_retirar'
-                            ? 'Por retirar'
-                            : 'Por recibir'}
-                        </div>
-                      )}
-                    </td>
-
-                    <td className="px-4 py-3">
-                      {row.retention_type === 'municipal'
-                        ? row.municipality || '—'
+                  <td className="whitespace-nowrap px-2 py-3 align-top text-xs leading-5 text-slate-600">
+                    <div>
+                      Retención:{' '}
+                      {row.retention_date
+                        ? fmtDate(row.retention_date)
                         : '—'}
-                    </td>
+                    </div>
 
-                    <td className="px-4 py-3">
-                      <span
-                        className={`rounded-full px-2 py-1 text-xs font-semibold ${statusClass(
-                          row.document_status
-                        )}`}
-                      >
-                        {STATUS_LABELS[row.document_status]}
-                      </span>
+                    <div>
+                      Recepción:{' '}
+                      {row.received_date
+                        ? fmtDate(row.received_date)
+                        : '—'}
+                    </div>
+                  </td>
 
-                      {row.void_reason && (
-                        <div className="mt-1 max-w-[180px] text-xs text-slate-500">
-                          {row.void_reason}
-                        </div>
+                  <td className="whitespace-nowrap px-2 py-3 align-top">
+                    <div className="flex items-center justify-center gap-1">
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => openEditModal(row)}
+                          title="Editar constancia"
+                          className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100 hover:text-mcqc-petrol"
+                        >
+                          <Pencil size={14} />
+                        </button>
                       )}
-                    </td>
 
-                    <td className="px-4 py-3 text-xs text-slate-600">
-                      <div>
-                        Retención:{' '}
-                        {row.retention_date ? fmtDate(row.retention_date) : '—'}
-                      </div>
-
-                      <div>
-                        Recepción:{' '}
-                        {row.received_date ? fmtDate(row.received_date) : '—'}
-                      </div>
-                    </td>
-
-                    <td className="px-4 py-3">
                       {isAdmin && isReceived && (
                         <button
                           type="button"
                           onClick={() => openVoidModal(row)}
-                          className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-50"
+                          title="Anular constancia"
+                          className="rounded-lg p-1.5 text-rose-700 hover:bg-rose-50"
                         >
                           <Ban size={14} />
-                          Anular
                         </button>
                       )}
-                    </td>
-                  </tr>
-                );
-              })}
-
-              {!loading && filteredRows.length === 0 && (
-                <tr>
-                  <td
-                    colSpan={10}
-                    className="px-4 py-10 text-center text-slate-500"
-                  >
-                    No hay retenciones en esta vista.
+                    </div>
                   </td>
                 </tr>
-              )}
+              );
+            })}
 
-              {loading && (
-                <tr>
-                  <td
-                    colSpan={10}
-                    className="px-4 py-10 text-center text-slate-500"
-                  >
-                    Cargando retenciones...
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
+            {!loading && filteredRows.length === 0 && (
+              <tr>
+                <td
+                  colSpan={9}
+                  className="px-4 py-10 text-center text-slate-500"
+                >
+                  No hay retenciones en esta vista.
+                </td>
+              </tr>
+            )}
+
+            {loading && (
+              <tr>
+                <td
+                  colSpan={9}
+                  className="px-4 py-10 text-center text-slate-500"
+                >
+                  Cargando retenciones...
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
       </div>
+
+      <Modal
+        open={editModalOpen}
+        onClose={() => setEditModalOpen(false)}
+        title="Editar retención"
+        maxWidth="lg"
+      >
+        <form onSubmit={saveEdit} className="space-y-4">
+          {errorMessage && (
+            <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">
+              {errorMessage}
+            </div>
+          )}
+
+          {editTarget && (
+            <div className="rounded-lg bg-slate-50 p-3 text-sm text-slate-600">
+              Factura:{' '}
+              <strong>{editTarget.invoice_number}</strong>
+              <br />
+              Cliente:{' '}
+              <strong>{editTarget.legal_name}</strong>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label>
+              <span className="mb-1 block text-sm font-medium">
+                Tipo de retención *
+              </span>
+
+              <select
+                required
+                value={editForm.retention_type}
+                onChange={(event) =>
+                  setEditField(
+                    'retention_type',
+                    event.target.value as RetentionType
+                  )
+                }
+                className={`${inputClass} bg-white`}
+              >
+                <option value="ir">IR 2%</option>
+                <option value="municipal">MN 1%</option>
+              </select>
+            </label>
+
+            <label>
+              <span className="mb-1 block text-sm font-medium">
+                Estado *
+              </span>
+
+              <select
+                required
+                value={editForm.document_status}
+                onChange={(event) =>
+                  setEditField(
+                    'document_status',
+                    event.target.value as DocumentStatus
+                  )
+                }
+                className={`${inputClass} bg-white`}
+              >
+                <option value="pendiente">Pendiente</option>
+                <option value="recibida">Recibida</option>
+                <option value="anulada">Anulada</option>
+              </select>
+            </label>
+
+            <label>
+              <span className="mb-1 block text-sm font-medium">
+                Monto *
+              </span>
+
+              <input
+                required
+                type="text"
+                inputMode="decimal"
+                value={editForm.amount}
+                onChange={(event) => {
+                  const value = event.target.value;
+
+                  if (validMoney(value)) {
+                    setEditField('amount', value);
+                  }
+                }}
+                className={inputClass}
+              />
+            </label>
+
+            <label>
+              <span className="mb-1 block text-sm font-medium">
+                Moneda *
+              </span>
+
+              <select
+                required
+                value={editForm.currency}
+                onChange={(event) =>
+                  setEditField(
+                    'currency',
+                    event.target.value as Currency
+                  )
+                }
+                className={`${inputClass} bg-white`}
+              >
+                <option value="NIO">Córdobas</option>
+                <option value="USD">Dólares</option>
+              </select>
+            </label>
+
+            <label>
+              <span className="mb-1 block text-sm font-medium">
+                Tipo de cambio *
+              </span>
+
+              <input
+                required
+                type="text"
+                inputMode="decimal"
+                value={editForm.exchange_rate}
+                onChange={(event) =>
+                  setEditField(
+                    'exchange_rate',
+                    event.target.value
+                  )
+                }
+                className={inputClass}
+              />
+            </label>
+
+            <label>
+              <span className="mb-1 block text-sm font-medium">
+                Código de constancia
+                {editForm.document_status === 'recibida'
+                  ? ' *'
+                  : ''}
+              </span>
+
+              <input
+                value={editForm.document_code}
+                onChange={(event) =>
+                  setEditField(
+                    'document_code',
+                    event.target.value
+                  )
+                }
+                className={inputClass}
+              />
+            </label>
+
+            {editForm.document_status === 'pendiente' && (
+              <label>
+                <span className="mb-1 block text-sm font-medium">
+                  Situación
+                </span>
+
+                <select
+                  value={editForm.pending_reason}
+                  onChange={(event) =>
+                    setEditField(
+                      'pending_reason',
+                      event.target.value as PendingReason
+                    )
+                  }
+                  className={`${inputClass} bg-white`}
+                >
+                  <option value="por_recibir">
+                    Por recibir
+                  </option>
+                  <option value="por_retirar">
+                    Por retirar
+                  </option>
+                </select>
+              </label>
+            )}
+
+            {editForm.retention_type === 'municipal' && (
+              <label>
+                <span className="mb-1 block text-sm font-medium">
+                  Municipio *
+                </span>
+
+                <input
+                  required
+                  value={editForm.municipality}
+                  onChange={(event) =>
+                    setEditField(
+                      'municipality',
+                      event.target.value
+                    )
+                  }
+                  className={inputClass}
+                />
+              </label>
+            )}
+
+            {editForm.document_status === 'recibida' && (
+              <label>
+                <span className="mb-1 block text-sm font-medium">
+                  Fecha de retención *
+                </span>
+
+                <DateInput
+                  required
+                  value={editForm.retention_date}
+                  onChange={(value) =>
+                    setEditField(
+                      'retention_date',
+                      value
+                    )
+                  }
+                  className={inputClass}
+                />
+              </label>
+            )}
+
+            <label>
+              <span className="mb-1 block text-sm font-medium">
+                Fecha de recepción de la retención
+              </span>
+
+              <DateInput
+                value={editForm.received_date}
+                onChange={(value) =>
+                  setEditField(
+                    'received_date',
+                    value
+                  )
+                }
+                className={inputClass}
+              />
+            </label>
+          </div>
+
+          <label className="block">
+            <span className="mb-1 block text-sm font-medium">
+              Observaciones
+            </span>
+
+            <textarea
+              rows={3}
+              value={editForm.notes}
+              onChange={(event) =>
+                setEditField('notes', event.target.value)
+              }
+              className={inputClass}
+            />
+          </label>
+
+          <div className="flex justify-end gap-2 border-t border-slate-100 pt-4">
+            <button
+              type="button"
+              onClick={() => setEditModalOpen(false)}
+              className="rounded-lg bg-slate-100 px-4 py-2 text-sm"
+            >
+              Cancelar
+            </button>
+
+            <button
+              type="submit"
+              disabled={editSaving}
+              className="rounded-lg bg-mcqc-petrol px-4 py-2 text-sm font-semibold text-white disabled:opacity-60"
+            >
+              {editSaving ? 'Guardando...' : 'Guardar cambios'}
+            </button>
+          </div>
+        </form>
+      </Modal>
 
       <Modal
         open={voidModalOpen}
         onClose={() => setVoidModalOpen(false)}
-        title={`Anular constancia ${voidTarget?.document_code || ''}`}
+        title={`Anular constancia ${
+          voidTarget?.document_code || ''
+        }`}
         maxWidth="2xl"
       >
         <div className="space-y-4 p-5">
           <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
-            La constancia no se eliminará. Quedará registrada como anulada y
-            conservará su historial.
+            La constancia no se eliminará. Quedará registrada como anulada y conservará su historial.
           </div>
 
           <label className="block">
@@ -658,7 +1194,9 @@ export default function Retentions({ isAdmin }: RetentionsProps) {
               className={inputClass}
               rows={4}
               value={voidReason}
-              onChange={(event) => setVoidReason(event.target.value)}
+              onChange={(event) =>
+                setVoidReason(event.target.value)
+              }
               placeholder="Ejemplo: Error en el código de la constancia"
             />
           </label>
@@ -684,7 +1222,9 @@ export default function Retentions({ isAdmin }: RetentionsProps) {
               disabled={voidSaving}
               className="rounded-lg bg-rose-600 px-4 py-2 text-sm font-semibold text-white hover:bg-rose-700 disabled:opacity-60"
             >
-              {voidSaving ? 'Anulando...' : 'Confirmar anulación'}
+              {voidSaving
+                ? 'Anulando...'
+                : 'Confirmar anulación'}
             </button>
           </div>
         </div>

@@ -10,10 +10,10 @@ import {
   Layers,
   ArrowUpRight,
   HandCoins,
+  DollarSign,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
-import { nio, usd } from '../lib/format';
-import type { AccountsReceivableTotals } from '../lib/types';
+import { usd } from '../lib/format';
 import type { ModuleId } from './Sidebar';
 
 interface KpiCardProps {
@@ -24,7 +24,13 @@ interface KpiCardProps {
   onClick: () => void;
 }
 
-function KpiCard({ label, value, hint, icon, onClick }: KpiCardProps) {
+function KpiCard({
+  label,
+  value,
+  hint,
+  icon,
+  onClick,
+}: KpiCardProps) {
   return (
     <button
       type="button"
@@ -42,7 +48,11 @@ function KpiCard({ label, value, hint, icon, onClick }: KpiCardProps) {
           {value}
         </p>
 
-        {hint && <p className="mt-1 truncate text-xs text-slate-400">{hint}</p>}
+        {hint && (
+          <p className="mt-1 whitespace-pre-line text-xs text-slate-400">
+            {hint}
+          </p>
+        )}
       </div>
 
       <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-mcqc-petrol transition-colors group-hover:bg-mcqc-petrol group-hover:text-white">
@@ -58,11 +68,38 @@ interface OfferStat {
   subtotal_usd: number;
 }
 
+interface InvoiceRow {
+  id: string;
+  company: 'MC' | 'QC';
+  invoice_date: string;
+  total_usd: number;
+  exchange_rate: number;
+  status: string;
+}
+
+interface PaymentSummaryRow {
+  invoice_id: string;
+  balance_due: number;
+  payment_status: string;
+}
+
 interface DashboardProps {
   activeClients: number;
   totalClients: number;
   totalContacts: number;
   onNavigate: (module: ModuleId) => void;
+}
+
+const ANNUAL_GOAL_USD = 75000;
+
+function percent(value: number, goal: number): string {
+  if (goal <= 0) return '0%';
+
+  return `${Math.round((value / goal) * 100)}%`;
+}
+
+function currentYear(): number {
+  return new Date().getFullYear();
 }
 
 export default function Dashboard({
@@ -72,23 +109,34 @@ export default function Dashboard({
   onNavigate,
 }: DashboardProps) {
   const [offers, setOffers] = useState<OfferStat[] | null>(null);
-  const [prospectCount, setProspectCount] = useState<number | null>(null);
-  const [osActiveCount, setOsActiveCount] = useState<number | null>(null);
-  const [improvePendingCount, setImprovePendingCount] = useState<number | null>(
-    null
-  );
+  const [prospectCount, setProspectCount] =
+    useState<number | null>(null);
+  const [osActiveCount, setOsActiveCount] =
+    useState<number | null>(null);
+  const [improvePendingCount, setImprovePendingCount] =
+    useState<number | null>(null);
 
-  const [accountsReceivable, setAccountsReceivable] =
-    useState<AccountsReceivableTotals | null>(null);
+  const [invoices, setInvoices] = useState<InvoiceRow[]>([]);
+  const [paymentSummary, setPaymentSummary] =
+    useState<PaymentSummaryRow[]>([]);
 
   const [loadErr, setLoadErr] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
 
-    (async () => {
-      const [offRes, prosRes, osRes, impRes, arRes] = await Promise.all([
-        supabase.from('offers').select('status, stage, subtotal_usd'),
+    async function loadDashboard() {
+      const [
+        offersResult,
+        prospectsResult,
+        operationsResult,
+        improveResult,
+        invoicesResult,
+        paymentsResult,
+      ] = await Promise.all([
+        supabase
+          .from('offers')
+          .select('status, stage, subtotal_usd'),
 
         supabase
           .from('prospects')
@@ -106,16 +154,24 @@ export default function Dashboard({
           .select('payment_status')
           .eq('payment_status', 'pendiente'),
 
-        supabase.from('accounts_receivable_totals').select('*').maybeSingle(),
+        supabase
+          .from('invoices')
+          .select(
+            'id, company, invoice_date, total_usd, exchange_rate, status'
+          ),
+
+        supabase
+          .from('invoice_payment_summary')
+          .select('invoice_id, balance_due, payment_status'),
       ]);
 
       if (cancelled) return;
 
-      if (offRes.error) {
+      if (offersResult.error) {
         setLoadErr(true);
       } else {
         setOffers(
-          (offRes.data || []).map((offer: any) => ({
+          (offersResult.data || []).map((offer: any) => ({
             status: offer.status,
             stage: offer.stage,
             subtotal_usd: Number(offer.subtotal_usd || 0),
@@ -123,186 +179,361 @@ export default function Dashboard({
         );
       }
 
-      setProspectCount(prosRes.error ? null : (prosRes.data || []).length);
+      setProspectCount(
+        prospectsResult.error
+          ? null
+          : (prospectsResult.data || []).length
+      );
 
-      setOsActiveCount(osRes.error ? null : (osRes.data || []).length);
+      setOsActiveCount(
+        operationsResult.error
+          ? null
+          : (operationsResult.data || []).length
+      );
 
-      setImprovePendingCount(impRes.error ? null : (impRes.data || []).length);
+      setImprovePendingCount(
+        improveResult.error
+          ? null
+          : (improveResult.data || []).length
+      );
 
-      if (!arRes.error && arRes.data) {
-        setAccountsReceivable({
-          mc_balance_due: Number(arRes.data.mc_balance_due || 0),
-          qc_balance_due: Number(arRes.data.qc_balance_due || 0),
-          total_balance_due: Number(arRes.data.total_balance_due || 0),
-          pending_invoice_count: Number(arRes.data.pending_invoice_count || 0),
-          partially_paid_invoice_count: Number(
-            arRes.data.partially_paid_invoice_count || 0
-          ),
-        });
+      if (invoicesResult.error) {
+        setLoadErr(true);
+        setInvoices([]);
       } else {
-        setAccountsReceivable(null);
+        setInvoices(
+          (invoicesResult.data || []).map((invoice: any) => ({
+            id: invoice.id,
+            company: invoice.company,
+            invoice_date: invoice.invoice_date,
+            total_usd: Number(invoice.total_usd || 0),
+            exchange_rate: Number(
+              invoice.exchange_rate || 0
+            ),
+            status: invoice.status,
+          }))
+        );
       }
-    })();
+
+      if (paymentsResult.error) {
+        setLoadErr(true);
+        setPaymentSummary([]);
+      } else {
+        setPaymentSummary(
+          (paymentsResult.data || []).map((row: any) => ({
+            invoice_id: row.invoice_id,
+            balance_due: Number(row.balance_due || 0),
+            payment_status: row.payment_status,
+          }))
+        );
+      }
+    }
+
+    void loadDashboard();
 
     return () => {
       cancelled = true;
     };
   }, []);
 
+  const year = currentYear();
+
+  const yearlyInvoices = invoices.filter(
+    (invoice) =>
+      invoice.status === 'emitida' &&
+      invoice.invoice_date.startsWith(String(year))
+  );
+
+  const billingMc = yearlyInvoices
+    .filter((invoice) => invoice.company === 'MC')
+    .reduce(
+      (sum, invoice) => sum + invoice.total_usd,
+      0
+    );
+
+  const billingQc = yearlyInvoices
+    .filter((invoice) => invoice.company === 'QC')
+    .reduce(
+      (sum, invoice) => sum + invoice.total_usd,
+      0
+    );
+
+  const billingTotal = billingMc + billingQc;
+  const totalBillingGoal = ANNUAL_GOAL_USD * 2;
+
+  const paymentByInvoice = new Map(
+    paymentSummary.map((row) => [
+      row.invoice_id,
+      row,
+    ])
+  );
+
+  const receivableByCompany = (
+    company: 'MC' | 'QC'
+  ) =>
+    invoices
+      .filter((invoice) => {
+        const payment = paymentByInvoice.get(invoice.id);
+
+        return (
+          invoice.company === company &&
+          invoice.status === 'emitida' &&
+          payment &&
+          payment.balance_due > 0 &&
+          payment.payment_status !== 'anulada'
+        );
+      })
+      .reduce((sum, invoice) => {
+        const payment = paymentByInvoice.get(invoice.id);
+
+        if (!payment || invoice.exchange_rate <= 0) {
+          return sum;
+        }
+
+        return (
+          sum +
+          payment.balance_due / invoice.exchange_rate
+        );
+      }, 0);
+
+  const cxcMcUsd = receivableByCompany('MC');
+  const cxcQcUsd = receivableByCompany('QC');
+  const totalCxcUsd = cxcMcUsd + cxcQcUsd;
+
   const sentCount = offers
-    ? offers.filter((offer) => offer.status === 'enviada').length
+    ? offers.filter(
+        (offer) => offer.status === 'enviada'
+      ).length
     : null;
 
   const pipelineOffers = offers
     ? offers.filter(
         (offer) =>
-          offer.stage === 'seguimiento' || offer.stage === 'negociacion'
+          offer.stage === 'seguimiento' ||
+          offer.stage === 'negociacion'
       )
     : null;
 
   const wonOffers = offers
-    ? offers.filter((offer) => offer.stage === 'aprobado')
-    : null;
-
-  const wonUsd = wonOffers
-    ? wonOffers.reduce((sum, offer) => sum + offer.subtotal_usd, 0)
+    ? offers.filter(
+        (offer) => offer.stage === 'aprobado'
+      )
     : null;
 
   const pipelineUsd = pipelineOffers
-    ? pipelineOffers.reduce((sum, offer) => sum + offer.subtotal_usd, 0)
+    ? pipelineOffers.reduce(
+        (sum, offer) => sum + offer.subtotal_usd,
+        0
+      )
     : null;
+
+  const wonPercentage =
+    sentCount !== null &&
+    sentCount > 0 &&
+    wonOffers
+      ? Math.round(
+          (wonOffers.length / sentCount) * 100
+        )
+      : 0;
 
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold text-mcqc-dark">Dashboard</h1>
+        <h1 className="text-2xl font-bold text-mcqc-dark">
+          Dashboard
+        </h1>
 
         <p className="text-sm text-slate-500">
-          Haz clic en cualquier indicador para ir directo al módulo.
+          Indicadores principales y seguimiento comercial.
         </p>
       </div>
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <KpiCard
-          label="Clientes activos"
-          value={activeClients}
-          hint={`de ${totalClients} registrados`}
-          icon={<UserCheck className="h-5 w-5" />}
-          onClick={() => onNavigate('clientes')}
-        />
+      <section>
+        <h2 className="mb-3 text-sm font-bold uppercase tracking-wide text-slate-500">
+          Facturación anual · {year}
+        </h2>
 
-        <KpiCard
-          label="Contactos"
-          value={totalContacts}
-          hint="en todos los clientes"
-          icon={<Users className="h-5 w-5" />}
-          onClick={() => onNavigate('contactos')}
-        />
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <KpiCard
+            label="Facturación MC"
+            value={usd(billingMc)}
+            hint={`Meta: ${usd(
+              ANNUAL_GOAL_USD
+            )}\nCumplimiento: ${percent(
+              billingMc,
+              ANNUAL_GOAL_USD
+            )}`}
+            icon={<DollarSign className="h-5 w-5" />}
+            onClick={() => onNavigate('facturacion')}
+          />
 
-        <KpiCard
-          label="Prospectos abiertos"
-          value={prospectCount ?? '—'}
-          hint="por calificar"
-          icon={<Target className="h-5 w-5" />}
-          onClick={() => onNavigate('prospectos')}
-        />
+          <KpiCard
+            label="Facturación QC"
+            value={usd(billingQc)}
+            hint={`Meta: ${usd(
+              ANNUAL_GOAL_USD
+            )}\nCumplimiento: ${percent(
+              billingQc,
+              ANNUAL_GOAL_USD
+            )}`}
+            icon={<DollarSign className="h-5 w-5" />}
+            onClick={() => onNavigate('facturacion')}
+          />
 
-        <KpiCard
-          label="Ofertas enviadas"
-          value={sentCount ?? '—'}
-          hint={
-            loadErr
-              ? 'Sin datos'
-              : offers
-              ? `de ${offers.length} registradas`
-              : 'Cargando...'
-          }
-          icon={<Send className="h-5 w-5" />}
-          onClick={() => onNavigate('ofertas')}
-        />
+          <KpiCard
+            label="Facturación total"
+            value={usd(billingTotal)}
+            hint={`Meta: ${usd(
+              totalBillingGoal
+            )}\nCumplimiento: ${percent(
+              billingTotal,
+              totalBillingGoal
+            )}`}
+            icon={<DollarSign className="h-5 w-5" />}
+            onClick={() => onNavigate('facturacion')}
+          />
+        </div>
+      </section>
 
-        <KpiCard
-          label="Pipeline activo"
-          value={pipelineUsd === null ? '—' : usd(pipelineUsd)}
-          hint={
-            pipelineOffers
-              ? `${pipelineOffers.length} en seguimiento / negociación`
-              : 'Cargando...'
-          }
-          icon={<TrendingUp className="h-5 w-5" />}
-          onClick={() => onNavigate('ofertas')}
-        />
+      <section>
+        <h2 className="mb-3 text-sm font-bold uppercase tracking-wide text-slate-500">
+          Cuentas por cobrar
+        </h2>
 
-        <KpiCard
-          label="Ofertas ganadas"
-          value={wonOffers ? wonOffers.length : '—'}
-          hint={wonUsd !== null ? `${usd(wonUsd)} aprobados` : 'Cargando...'}
-          icon={<Trophy className="h-5 w-5" />}
-          onClick={() => onNavigate('ofertas')}
-        />
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <KpiCard
+            label="CxC MC"
+            value={usd(cxcMcUsd)}
+            hint="Saldo pendiente en dólares"
+            icon={<HandCoins className="h-5 w-5" />}
+            onClick={() =>
+              onNavigate('cuentas_por_cobrar')
+            }
+          />
 
-        <KpiCard
-          label="Proyectos en curso"
-          value={osActiveCount ?? '—'}
-          hint="proyectos por ejecutar o facturar"
-          icon={<ClipboardList className="h-5 w-5" />}
-          onClick={() => onNavigate('operaciones')}
-        />
+          <KpiCard
+            label="CxC QC"
+            value={usd(cxcQcUsd)}
+            hint="Saldo pendiente en dólares"
+            icon={<HandCoins className="h-5 w-5" />}
+            onClick={() =>
+              onNavigate('cuentas_por_cobrar')
+            }
+          />
 
-        <KpiCard
-          label="Improve por cobrar"
-          value={improvePendingCount ?? '—'}
-          hint="licencias anuales pendientes"
-          icon={<Layers className="h-5 w-5" />}
-          onClick={() => onNavigate('improve')}
-        />
+          <KpiCard
+            label="Total CxC"
+            value={usd(totalCxcUsd)}
+            hint="MC + QC"
+            icon={<HandCoins className="h-5 w-5" />}
+            onClick={() =>
+              onNavigate('cuentas_por_cobrar')
+            }
+          />
+        </div>
+      </section>
 
-        <KpiCard
-          label="CxC MC"
-          value={
-            accountsReceivable ? nio(accountsReceivable.mc_balance_due) : '—'
-          }
-          hint={accountsReceivable ? 'saldo pendiente de MC' : 'Cargando...'}
-          icon={<HandCoins className="h-5 w-5" />}
-          onClick={() => onNavigate('cuentas_por_cobrar')}
-        />
+      <section>
+        <h2 className="mb-3 text-sm font-bold uppercase tracking-wide text-slate-500">
+          Seguimiento comercial
+        </h2>
 
-        <KpiCard
-          label="CxC QC"
-          value={
-            accountsReceivable ? nio(accountsReceivable.qc_balance_due) : '—'
-          }
-          hint={accountsReceivable ? 'saldo pendiente de QC' : 'Cargando...'}
-          icon={<HandCoins className="h-5 w-5" />}
-          onClick={() => onNavigate('cuentas_por_cobrar')}
-        />
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <KpiCard
+            label="Pipeline activo"
+            value={
+              pipelineUsd === null
+                ? '—'
+                : usd(pipelineUsd)
+            }
+            hint={
+              pipelineOffers
+                ? `${pipelineOffers.length} en seguimiento / negociación`
+                : 'Cargando...'
+            }
+            icon={<TrendingUp className="h-5 w-5" />}
+            onClick={() => onNavigate('ofertas')}
+          />
 
-        <KpiCard
-          label="Total CxC"
-          value={
-            accountsReceivable ? nio(accountsReceivable.total_balance_due) : '—'
-          }
-          hint={
-            accountsReceivable
-              ? `${accountsReceivable.pending_invoice_count} facturas pendientes`
-              : 'Cargando...'
-          }
-          icon={<HandCoins className="h-5 w-5" />}
-          onClick={() => onNavigate('cuentas_por_cobrar')}
-        />
+          <KpiCard
+            label="Prospectos abiertos"
+            value={prospectCount ?? '—'}
+            hint="por calificar"
+            icon={<Target className="h-5 w-5" />}
+            onClick={() => onNavigate('prospectos')}
+          />
 
-        <KpiCard
-          label="Pagos parciales"
-          value={
-            accountsReceivable
-              ? accountsReceivable.partially_paid_invoice_count
-              : '—'
-          }
-          hint="facturas con saldo pendiente"
-          icon={<HandCoins className="h-5 w-5" />}
-          onClick={() => onNavigate('cuentas_por_cobrar')}
-        />
-      </div>
+          <KpiCard
+            label="Ofertas enviadas"
+            value={sentCount ?? '—'}
+            hint={
+              loadErr
+                ? 'Sin datos'
+                : offers
+                  ? `${offers.length} ofertas registradas`
+                  : 'Cargando...'
+            }
+            icon={<Send className="h-5 w-5" />}
+            onClick={() => onNavigate('ofertas')}
+          />
+
+          <KpiCard
+            label="Ofertas ganadas"
+            value={
+              wonOffers
+                ? `${wonPercentage}%`
+                : '—'
+            }
+            hint={
+              wonOffers && sentCount !== null
+                ? `${wonOffers.length} aprobadas de ${sentCount} enviadas`
+                : 'Cargando...'
+            }
+            icon={<Trophy className="h-5 w-5" />}
+            onClick={() => onNavigate('ofertas')}
+          />
+        </div>
+      </section>
+
+      <section>
+        <h2 className="mb-3 text-sm font-bold uppercase tracking-wide text-slate-500">
+          Resumen operativo
+        </h2>
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <KpiCard
+            label="Clientes activos"
+            value={activeClients}
+            hint={`de ${totalClients} registrados`}
+            icon={<UserCheck className="h-5 w-5" />}
+            onClick={() => onNavigate('clientes')}
+          />
+
+          <KpiCard
+            label="Contactos"
+            value={totalContacts}
+            hint="en todos los clientes"
+            icon={<Users className="h-5 w-5" />}
+            onClick={() => onNavigate('contactos')}
+          />
+
+          <KpiCard
+            label="Proyectos en curso"
+            value={osActiveCount ?? '—'}
+            hint="por ejecutar o facturar"
+            icon={<ClipboardList className="h-5 w-5" />}
+            onClick={() => onNavigate('operaciones')}
+          />
+
+          <KpiCard
+            label="Improve por cobrar"
+            value={improvePendingCount ?? '—'}
+            hint="licencias anuales pendientes"
+            icon={<Layers className="h-5 w-5" />}
+            onClick={() => onNavigate('improve')}
+          />
+        </div>
+      </section>
     </div>
   );
 }

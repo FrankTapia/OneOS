@@ -5,7 +5,7 @@ import DateInput from './DateInput';
 import type { Company } from '../lib/types';
 
 type Currency = 'NIO' | 'USD';
-type PaymentMethod = 'transferencia' | 'cheque';
+type PaymentMethod = 'transferencia' | 'cheque' | 'efectivo';
 type RetentionStatus = 'pendiente' | 'recibida';
 type TransferBank = 'BANPRO' | 'AVANZ';
 
@@ -15,7 +15,8 @@ type CheckIssuerBank =
   | 'AVANZ'
   | 'LAFISE'
   | 'BDF'
-  | 'FICOHSA';
+  | 'FICOHSA'
+  | 'BCN';
 
 interface PaymentInvoice {
   id: string;
@@ -24,6 +25,7 @@ interface PaymentInvoice {
   client_id: string | null;
   legal_name: string | null;
   invoice_total: number;
+  subtotal_nio: number;
   balance_due: number;
 }
 
@@ -34,20 +36,53 @@ interface Municipality {
   normalized_name: string;
 }
 
+export interface ExistingReceipt {
+  id: string;
+  receipt_number: string;
+  receipt_date: string;
+  amount_received: number;
+  total_applied: number;
+  payment_currency: Currency;
+  municipal_withholding: number;
+  municipal_withholding_currency: Currency;
+  municipal_status: RetentionStatus;
+  municipal_pending_reason: 'por_recibir' | 'por_retirar';
+  municipal_document_code: string;
+  municipal_retention_date: string;
+  municipal_received_date: string;
+  municipal_municipality: string;
+  income_tax_withholding: number;
+  income_tax_withholding_currency: Currency;
+  income_tax_status: RetentionStatus;
+  income_tax_pending_reason: 'por_recibir' | 'por_retirar';
+  income_tax_document_code: string;
+  income_tax_retention_date: string;
+  income_tax_received_date: string;
+  payment_method: PaymentMethod | '';
+  transfer_bank: TransferBank | '';
+  transfer_currency: Currency;
+  check_issuer_bank: CheckIssuerBank | '';
+  check_number: string;
+  check_deposit_bank: TransferBank | '';
+  check_deposit_currency: Currency;
+  adjustment_nio: number;
+  reference: string;
+  notes: string;
+}
+
 interface PaymentReceiptFormProps {
   open: boolean;
   invoice: PaymentInvoice | null;
   exchangeRate: number;
+  existingReceipt?: ExistingReceipt | null;
   onClose: () => void;
   onSaved: () => void;
 }
 
 interface FormState {
   receipt_date: string;
-
   apply_municipal_withholding: boolean;
   apply_income_tax_withholding: boolean;
-
   amount_received: string;
   payment_currency: Currency;
 
@@ -78,11 +113,23 @@ interface FormState {
   check_deposit_bank: TransferBank | '';
   check_deposit_currency: Currency;
 
+  apply_adjustment: boolean;
+  adjustment_nio: string;
+
   reference: string;
   notes: string;
 }
 
-const emptyForm = (): FormState => ({
+const MAX_ADJUSTMENT_NIO = 5;
+
+const AMOUNT_FIELDS = new Set<keyof FormState>([
+  'amount_received',
+  'municipal_withholding',
+  'income_tax_withholding',
+  'adjustment_nio',
+]);
+
+const emptyForm = (invoiceNumber = ''): FormState => ({
   receipt_date: todayISO(),
 
   apply_municipal_withholding: false,
@@ -96,7 +143,7 @@ const emptyForm = (): FormState => ({
   municipal_status: 'pendiente',
   municipal_pending_reason: 'por_recibir',
   municipal_document_code: '',
-  municipal_retention_date: todayISO(),
+  municipal_retention_date: '',
   municipal_received_date: '',
   municipal_municipality: '',
 
@@ -105,7 +152,7 @@ const emptyForm = (): FormState => ({
   income_tax_status: 'pendiente',
   income_tax_pending_reason: 'por_recibir',
   income_tax_document_code: '',
-  income_tax_retention_date: todayISO(),
+  income_tax_retention_date: '',
   income_tax_received_date: '',
 
   payment_method: '',
@@ -118,7 +165,13 @@ const emptyForm = (): FormState => ({
   check_deposit_bank: '',
   check_deposit_currency: 'NIO',
 
-  reference: 'Pago de factura',
+  apply_adjustment: false,
+  adjustment_nio: '',
+
+  reference: invoiceNumber
+    ? `Pago de factura #${invoiceNumber}`
+    : 'Pago de factura',
+
   notes: '',
 });
 
@@ -152,6 +205,14 @@ function normalizeText(value: string): string {
     .trim();
 }
 
+function isValidAmountInput(value: string): boolean {
+  return /^\d*(\.\d{0,2})?$/.test(value);
+}
+
+function roundCents(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
 function currencyLabel(currency: Currency): string {
   return currency === 'USD' ? 'US$' : 'C$';
 }
@@ -160,6 +221,7 @@ export default function PaymentReceiptForm({
   open,
   invoice,
   exchangeRate,
+  existingReceipt = null,
   onClose,
   onSaved,
 }: PaymentReceiptFormProps) {
@@ -175,14 +237,96 @@ export default function PaymentReceiptForm({
   useEffect(() => {
     if (!open || !invoice) return;
 
-    setForm(emptyForm());
-    setReceiptNumber('');
+    if (existingReceipt) {
+      setForm({
+        receipt_date: existingReceipt.receipt_date,
+
+        apply_municipal_withholding:
+          existingReceipt.municipal_withholding > 0,
+
+        apply_income_tax_withholding:
+          existingReceipt.income_tax_withholding > 0,
+
+        amount_received: existingReceipt.amount_received.toFixed(2),
+        payment_currency: existingReceipt.payment_currency,
+
+        municipal_withholding:
+          existingReceipt.municipal_withholding.toFixed(2),
+
+        municipal_withholding_currency:
+          existingReceipt.municipal_withholding_currency,
+
+        municipal_status: existingReceipt.municipal_status,
+        municipal_pending_reason:
+          existingReceipt.municipal_pending_reason,
+
+        municipal_document_code:
+          existingReceipt.municipal_document_code,
+
+        municipal_retention_date:
+          existingReceipt.municipal_retention_date,
+
+        municipal_received_date:
+          existingReceipt.municipal_received_date,
+
+        municipal_municipality:
+          existingReceipt.municipal_municipality,
+
+        income_tax_withholding:
+          existingReceipt.income_tax_withholding.toFixed(2),
+
+        income_tax_withholding_currency:
+          existingReceipt.income_tax_withholding_currency,
+
+        income_tax_status: existingReceipt.income_tax_status,
+
+        income_tax_pending_reason:
+          existingReceipt.income_tax_pending_reason,
+
+        income_tax_document_code:
+          existingReceipt.income_tax_document_code,
+
+        income_tax_retention_date:
+          existingReceipt.income_tax_retention_date,
+
+        income_tax_received_date:
+          existingReceipt.income_tax_received_date,
+
+        payment_method: existingReceipt.payment_method,
+
+        transfer_bank: existingReceipt.transfer_bank,
+        transfer_currency: existingReceipt.transfer_currency,
+
+        check_issuer_bank: existingReceipt.check_issuer_bank,
+        check_number: existingReceipt.check_number,
+
+        check_deposit_bank: existingReceipt.check_deposit_bank,
+
+        check_deposit_currency:
+          existingReceipt.check_deposit_currency,
+
+        apply_adjustment: existingReceipt.adjustment_nio > 0,
+        adjustment_nio: existingReceipt.adjustment_nio.toFixed(2),
+
+        reference: existingReceipt.reference,
+        notes: existingReceipt.notes,
+      });
+
+      setReceiptNumber(existingReceipt.receipt_number);
+    } else {
+      setForm(emptyForm(invoice.invoice_number));
+      setReceiptNumber('');
+    }
+
     setMunicipalitySearch('');
     setErrorMessage(null);
 
-    void loadReceiptNumber();
     void loadMunicipalities();
-  }, [open, invoice?.id]);
+
+    if (!existingReceipt) {
+      void loadReceiptNumber();
+    }
+  }, [open, invoice?.id, existingReceipt?.id]);
 
   async function loadReceiptNumber() {
     setLoadingNumber(true);
@@ -198,7 +342,7 @@ export default function PaymentReceiptForm({
       return;
     }
 
-    setReceiptNumber(String(data || '').padStart(4, '0'));
+    setReceiptNumber(String(data || ''));
   }
 
   async function loadMunicipalities() {
@@ -221,6 +365,21 @@ export default function PaymentReceiptForm({
   }
 
   function setField<K extends keyof FormState>(field: K, value: FormState[K]) {
+    if (AMOUNT_FIELDS.has(field)) {
+      const amount = String(value).replace(',', '.');
+
+      if (!isValidAmountInput(amount)) {
+        return;
+      }
+
+      setForm((current) => ({
+        ...current,
+        [field]: amount,
+      }));
+
+      return;
+    }
+
     setForm((current) => ({
       ...current,
       [field]: value,
@@ -235,6 +394,18 @@ export default function PaymentReceiptForm({
 
   const incomeTaxWithholding = form.apply_income_tax_withholding
     ? moneyValue(form.income_tax_withholding)
+    : 0;
+
+  const adjustmentNio = form.apply_adjustment
+    ? moneyValue(form.adjustment_nio)
+    : 0;
+
+  const automaticMunicipalWithholding = invoice
+    ? roundCents(invoice.subtotal_nio * 0.01)
+    : 0;
+
+  const automaticIncomeTaxWithholding = invoice
+    ? roundCents(invoice.subtotal_nio * 0.02)
     : 0;
 
   const amountReceivedNio = toNio(
@@ -255,20 +426,71 @@ export default function PaymentReceiptForm({
     exchangeRate
   );
 
-  const totalApplied = useMemo(
+  const totalWithoutAdjustment = useMemo(
     () =>
-      Math.round(
-        (amountReceivedNio +
-          municipalWithholdingNio +
-          incomeTaxWithholdingNio) *
-          100
-      ) / 100,
+      roundCents(
+        amountReceivedNio + municipalWithholdingNio + incomeTaxWithholdingNio
+      ),
     [amountReceivedNio, municipalWithholdingNio, incomeTaxWithholdingNio]
   );
 
-  const balanceAfterPayment = invoice
-    ? Math.max(Math.round((invoice.balance_due - totalApplied) * 100) / 100, 0)
+  const availableBalanceForEdit = invoice
+    ? roundCents(
+        invoice.balance_due + (existingReceipt?.total_applied || 0)
+      )
     : 0;
+
+  const remainingBeforeAdjustment = invoice
+    ? roundCents(availableBalanceForEdit - totalWithoutAdjustment)
+    : 0;
+
+  const adjustmentEligible =
+    Boolean(invoice) &&
+    totalWithoutAdjustment > 0 &&
+    remainingBeforeAdjustment > 0 &&
+    remainingBeforeAdjustment <= MAX_ADJUSTMENT_NIO;
+
+  const suggestedAdjustment = adjustmentEligible
+    ? Math.min(roundCents(remainingBeforeAdjustment), MAX_ADJUSTMENT_NIO)
+    : 0;
+
+  const totalApplied = useMemo(
+    () => roundCents(totalWithoutAdjustment + adjustmentNio),
+    [totalWithoutAdjustment, adjustmentNio]
+  );
+
+  const balanceAfterPayment = invoice
+    ? Math.max(roundCents(invoice.balance_due - totalApplied), 0)
+    : 0;
+
+  useEffect(() => {
+    if (!adjustmentEligible) {
+      setForm((current) => {
+        if (!current.apply_adjustment && current.adjustment_nio === '') {
+          return current;
+        }
+
+        return {
+          ...current,
+          apply_adjustment: false,
+          adjustment_nio: '',
+        };
+      });
+
+      return;
+    }
+
+    setForm((current) => {
+      if (current.apply_adjustment) {
+        return current;
+      }
+
+      return {
+        ...current,
+        adjustment_nio: suggestedAdjustment.toFixed(2),
+      };
+    });
+  }, [adjustmentEligible, suggestedAdjustment]);
 
   const filteredMunicipalities = useMemo(() => {
     const query = normalizeText(municipalitySearch);
@@ -299,9 +521,9 @@ export default function PaymentReceiptForm({
 
       if (
         form.municipal_status === 'recibida' &&
-        !form.municipal_received_date
+        !form.municipal_retention_date
       ) {
-        return 'Indica la fecha de recepción municipal.';
+        return 'Indica la fecha de retención municipal.';
       }
     }
 
@@ -315,10 +537,36 @@ export default function PaymentReceiptForm({
 
       if (
         form.income_tax_status === 'recibida' &&
-        !form.income_tax_received_date
+        !form.income_tax_retention_date
       ) {
-        return 'Indica la fecha de recepción de la constancia IR.';
+        return 'Indica la fecha de retención IR.';
       }
+    }
+
+    return null;
+  }
+
+  function validateAdjustment(): string | null {
+    if (!form.apply_adjustment) {
+      return null;
+    }
+
+    if (!adjustmentEligible) {
+      return 'El ajuste solo puede utilizarse para una diferencia de hasta C$ 5.00.';
+    }
+
+    if (adjustmentNio <= 0) {
+      return 'El monto del ajuste debe ser mayor que cero.';
+    }
+
+    if (adjustmentNio > MAX_ADJUSTMENT_NIO) {
+      return 'El ajuste no puede superar C$ 5.00.';
+    }
+
+    if (adjustmentNio > remainingBeforeAdjustment) {
+      return `El ajuste no puede superar la diferencia pendiente de ${nio(
+        remainingBeforeAdjustment
+      )}.`;
     }
 
     return null;
@@ -374,10 +622,15 @@ export default function PaymentReceiptForm({
       return;
     }
 
-    if (!/^\d{4}$/.test(receiptNumber)) {
-      setErrorMessage(
-        'El número de recibo debe tener exactamente cuatro dígitos.'
-      );
+    const cleanReceiptNumber = receiptNumber.trim();
+
+    if (!cleanReceiptNumber) {
+      setErrorMessage('Escribe el número de recibo.');
+      return;
+    }
+
+    if (!/^\d+$/.test(cleanReceiptNumber)) {
+      setErrorMessage('El número de recibo debe contener únicamente números.');
       return;
     }
 
@@ -387,15 +640,37 @@ export default function PaymentReceiptForm({
     }
 
     if (totalApplied <= 0) {
-      setErrorMessage('Ingresa un monto recibido o una retención activa.');
+      setErrorMessage(
+        'Ingresa un monto recibido, una retención o un ajuste válido.'
+      );
       return;
     }
 
-    if (totalApplied > invoice.balance_due) {
+    if (totalWithoutAdjustment > availableBalanceForEdit) {
+      setErrorMessage(
+        `El total aplicado antes del ajuste (${nio(
+          totalWithoutAdjustment
+        )}) no puede superar el saldo disponible (${nio(
+          availableBalanceForEdit
+        )}).`
+      );
+      return;
+    }
+
+    const adjustmentError = validateAdjustment();
+
+    if (adjustmentError) {
+      setErrorMessage(adjustmentError);
+      return;
+    }
+
+    if (totalApplied > availableBalanceForEdit) {
       setErrorMessage(
         `El total aplicado (${nio(
           totalApplied
-        )}) no puede superar el saldo pendiente (${nio(invoice.balance_due)}).`
+        )}) no puede superar el saldo disponible (${nio(
+          availableBalanceForEdit
+        )}).`
       );
       return;
     }
@@ -416,62 +691,76 @@ export default function PaymentReceiptForm({
 
     setSaving(true);
 
-    const { data: receipt, error: receiptError } = await supabase
-      .from('payment_receipts')
-      .insert({
-        company: invoice.company,
-        receipt_number: receiptNumber,
-        invoice_id: invoice.id,
-        client_id: invoice.client_id,
-        receipt_date: form.receipt_date,
+    const receiptPayload = {
+      company: invoice.company,
+      receipt_number: cleanReceiptNumber,
+      invoice_id: invoice.id,
+      client_id: invoice.client_id,
+      receipt_date: form.receipt_date,
 
-        payment_currency: form.payment_currency,
-        exchange_rate: exchangeRate,
+      payment_currency: form.payment_currency,
+      exchange_rate: exchangeRate,
 
-        amount_received: amountReceived,
-        amount_received_nio: amountReceivedNio,
+      amount_received: amountReceived,
+      amount_received_nio: amountReceivedNio,
 
-        municipal_withholding: municipalWithholding,
-        municipal_withholding_currency: form.municipal_withholding_currency,
-        municipal_withholding_nio: municipalWithholdingNio,
+      municipal_withholding: municipalWithholding,
+      municipal_withholding_currency: form.municipal_withholding_currency,
+      municipal_withholding_nio: municipalWithholdingNio,
 
-        income_tax_withholding: incomeTaxWithholding,
-        income_tax_withholding_currency: form.income_tax_withholding_currency,
-        income_tax_withholding_nio: incomeTaxWithholdingNio,
+      income_tax_withholding: incomeTaxWithholding,
+      income_tax_withholding_currency: form.income_tax_withholding_currency,
+      income_tax_withholding_nio: incomeTaxWithholdingNio,
 
-        payment_method: form.payment_method,
+      adjustment_nio: adjustmentNio,
 
-        transfer_bank:
-          form.payment_method === 'transferencia'
-            ? form.transfer_bank || null
-            : null,
+      payment_method: form.payment_method,
 
-        transfer_currency:
-          form.payment_method === 'transferencia'
-            ? form.transfer_currency
-            : null,
+      transfer_bank:
+        form.payment_method === 'transferencia'
+          ? form.transfer_bank || null
+          : null,
 
-        check_issuer_bank:
-          form.payment_method === 'cheque'
-            ? form.check_issuer_bank || null
-            : null,
+      transfer_currency:
+        form.payment_method === 'transferencia'
+          ? form.transfer_currency
+          : null,
 
-        check_number:
-          form.payment_method === 'cheque' ? form.check_number.trim() : null,
+      check_issuer_bank:
+        form.payment_method === 'cheque'
+          ? form.check_issuer_bank || null
+          : null,
 
-        check_deposit_bank:
-          form.payment_method === 'cheque'
-            ? form.check_deposit_bank || null
-            : null,
+      check_number:
+        form.payment_method === 'cheque' ? form.check_number.trim() : null,
 
-        check_deposit_currency:
-          form.payment_method === 'cheque' ? form.check_deposit_currency : null,
+      check_deposit_bank:
+        form.payment_method === 'cheque'
+          ? form.check_deposit_bank || null
+          : null,
 
-        reference: form.reference.trim() || null,
-        notes: form.notes.trim() || null,
-      })
-      .select('id')
-      .single();
+      check_deposit_currency:
+        form.payment_method === 'cheque' ? form.check_deposit_currency : null,
+
+      reference: form.reference.trim() || null,
+      notes: form.notes.trim() || null,
+    };
+
+    const receiptResult = existingReceipt
+      ? await supabase
+          .from('payment_receipts')
+          .update(receiptPayload)
+          .eq('id', existingReceipt.id)
+          .select('id')
+          .single()
+      : await supabase
+          .from('payment_receipts')
+          .insert(receiptPayload)
+          .select('id')
+          .single();
+
+    const receipt = receiptResult.data;
+    const receiptError = receiptResult.error;
 
     if (receiptError || !receipt) {
       setSaving(false);
@@ -507,7 +796,7 @@ export default function PaymentReceiptForm({
         retention_date: form.municipal_retention_date || null,
         received_date:
           form.municipal_status === 'recibida'
-            ? form.municipal_received_date
+            ? form.municipal_received_date || null
             : null,
         notes: form.notes.trim() || null,
       });
@@ -535,10 +824,25 @@ export default function PaymentReceiptForm({
         retention_date: form.income_tax_retention_date || null,
         received_date:
           form.income_tax_status === 'recibida'
-            ? form.income_tax_received_date
+            ? form.income_tax_received_date || null
             : null,
         notes: form.notes.trim() || null,
       });
+    }
+
+    if (existingReceipt) {
+      const { error: deleteRetentionError } = await supabase
+        .from('retention_documents')
+        .delete()
+        .eq('receipt_id', existingReceipt.id);
+
+      if (deleteRetentionError) {
+        setSaving(false);
+        setErrorMessage(
+          `El recibo se actualizó, pero no se pudieron reemplazar sus retenciones: ${deleteRetentionError.message}`
+        );
+        return;
+      }
     }
 
     if (retentionRows.length > 0) {
@@ -559,6 +863,10 @@ export default function PaymentReceiptForm({
     onSaved();
     onClose();
   }
+
+  const ivaNio = invoice
+    ? roundCents(invoice.invoice_total - invoice.subtotal_nio)
+    : 0;
 
   if (!invoice) return null;
 
@@ -591,6 +899,18 @@ export default function PaymentReceiptForm({
         </div>
 
         <div>
+          <div className="text-xs text-slate-500">Subtotal</div>
+          <div className="font-semibold text-slate-800">
+            {nio(invoice.subtotal_nio)}
+          </div>
+        </div>
+
+        <div>
+          <div className="text-xs text-slate-500">IVA</div>
+          <div className="font-semibold text-slate-800">{nio(ivaNio)}</div>
+        </div>
+
+        <div>
           <div className="text-xs text-slate-500">Total factura</div>
           <div className="font-semibold text-slate-800">
             {nio(invoice.invoice_total)}
@@ -611,13 +931,10 @@ export default function PaymentReceiptForm({
             className="mt-1 w-full rounded-lg border border-slate-200 px-2 py-1 font-mono text-sm font-semibold text-mcqc-dark outline-none focus:border-mcqc-petrol"
             value={receiptNumber}
             onChange={(event) =>
-              setReceiptNumber(
-                event.target.value.replace(/\D/g, '').slice(0, 4)
-              )
+              setReceiptNumber(event.target.value.replace(/\D/g, ''))
             }
-            placeholder={loadingNumber ? 'Generando...' : '0001'}
+            placeholder={loadingNumber ? 'Generando...' : '1'}
             inputMode="numeric"
-            maxLength={4}
             required
           />
         </label>
@@ -636,9 +953,8 @@ export default function PaymentReceiptForm({
 
             <input
               className={inputClass}
-              type="number"
-              min="0"
-              step="0.01"
+              type="text"
+              inputMode="decimal"
               value={form.amount_received}
               onChange={(event) =>
                 setField('amount_received', event.target.value)
@@ -679,6 +995,7 @@ export default function PaymentReceiptForm({
             checked={form.apply_municipal_withholding}
             onChange={(event) => {
               const enabled = event.target.checked;
+
               setField('apply_municipal_withholding', enabled);
 
               if (!enabled) {
@@ -707,15 +1024,20 @@ export default function PaymentReceiptForm({
 
                 <input
                   className={inputClass}
-                  type="number"
-                  min="0"
-                  step="0.01"
+                  type="text"
+                  inputMode="decimal"
                   value={form.municipal_withholding}
                   onChange={(event) =>
                     setField('municipal_withholding', event.target.value)
                   }
                   placeholder="0.00"
                 />
+
+                <p className="mt-1 text-xs text-slate-500">
+                  Calculado sobre subtotal: {nio(automaticMunicipalWithholding)}
+                  . Puedes dejarlo vacío o escribir el monto del documento
+                  físico.
+                </p>
               </label>
 
               <label>
@@ -782,18 +1104,21 @@ export default function PaymentReceiptForm({
                 </label>
               )}
 
-              <label>
-                <span className="mb-1 block text-sm font-medium">
-                  Fecha de retención
-                </span>
+              {form.municipal_status === 'recibida' && (
+                <label>
+                  <span className="mb-1 block text-sm font-medium">
+                    Fecha de retención *
+                  </span>
 
-                <DateInput
-                  value={form.municipal_retention_date}
-                  onChange={(value) =>
-                    setField('municipal_retention_date', value)
-                  }
-                />
-              </label>
+                  <DateInput
+                    required
+                    value={form.municipal_retention_date}
+                    onChange={(value) =>
+                      setField('municipal_retention_date', value)
+                    }
+                  />
+                </label>
+              )}
 
               <label className="sm:col-span-2">
                 <span className="mb-1 block text-sm font-medium">
@@ -854,7 +1179,10 @@ export default function PaymentReceiptForm({
 
                   <label>
                     <span className="mb-1 block text-sm font-medium">
-                      Fecha de recepción *
+                      Fecha de recepción de la retención
+                      <span className="ml-1 text-xs font-normal text-slate-500">
+                        (opcional)
+                      </span>
                     </span>
 
                     <DateInput
@@ -883,6 +1211,7 @@ export default function PaymentReceiptForm({
             checked={form.apply_income_tax_withholding}
             onChange={(event) => {
               const enabled = event.target.checked;
+
               setField('apply_income_tax_withholding', enabled);
 
               if (!enabled) {
@@ -909,15 +1238,20 @@ export default function PaymentReceiptForm({
 
                 <input
                   className={inputClass}
-                  type="number"
-                  min="0"
-                  step="0.01"
+                  type="text"
+                  inputMode="decimal"
                   value={form.income_tax_withholding}
                   onChange={(event) =>
                     setField('income_tax_withholding', event.target.value)
                   }
                   placeholder="0.00"
                 />
+
+                <p className="mt-1 text-xs text-slate-500">
+                  Calculado sobre subtotal: {nio(automaticIncomeTaxWithholding)}
+                  . Puedes dejarlo vacío o escribir el monto del documento
+                  físico.
+                </p>
               </label>
 
               <label>
@@ -984,18 +1318,21 @@ export default function PaymentReceiptForm({
                 </label>
               )}
 
-              <label>
-                <span className="mb-1 block text-sm font-medium">
-                  Fecha de retención
-                </span>
+              {form.income_tax_status === 'recibida' && (
+                <label>
+                  <span className="mb-1 block text-sm font-medium">
+                    Fecha de retención *
+                  </span>
 
-                <DateInput
-                  value={form.income_tax_retention_date}
-                  onChange={(value) =>
-                    setField('income_tax_retention_date', value)
-                  }
-                />
-              </label>
+                  <DateInput
+                    required
+                    value={form.income_tax_retention_date}
+                    onChange={(value) =>
+                      setField('income_tax_retention_date', value)
+                    }
+                  />
+                </label>
+              )}
 
               {form.income_tax_status === 'recibida' && (
                 <>
@@ -1015,7 +1352,10 @@ export default function PaymentReceiptForm({
 
                   <label>
                     <span className="mb-1 block text-sm font-medium">
-                      Fecha de recepción *
+                      Fecha de recepción de la retención
+                      <span className="ml-1 text-xs font-normal text-slate-500">
+                        (opcional)
+                      </span>
                     </span>
 
                     <DateInput
@@ -1052,6 +1392,7 @@ export default function PaymentReceiptForm({
           <option value="">Selecciona una forma de pago</option>
           <option value="transferencia">Transferencia</option>
           <option value="cheque">Cheque</option>
+          <option value="efectivo">Efectivo</option>
         </select>
       </div>
 
@@ -1137,6 +1478,7 @@ export default function PaymentReceiptForm({
                 <option value="LAFISE">Lafise</option>
                 <option value="BDF">BDF</option>
                 <option value="FICOHSA">Ficohsa</option>
+                <option value="BCN">BCN</option>
               </select>
             </label>
 
@@ -1203,6 +1545,65 @@ export default function PaymentReceiptForm({
         </div>
       )}
 
+      {adjustmentEligible && (
+        <div className="rounded-lg border border-violet-200 bg-violet-50 p-4">
+          <label className="flex cursor-pointer items-start gap-3">
+            <input
+              type="checkbox"
+              checked={form.apply_adjustment}
+              onChange={(event) => {
+                const enabled = event.target.checked;
+
+                setField('apply_adjustment', enabled);
+
+                if (enabled) {
+                  setField('adjustment_nio', suggestedAdjustment.toFixed(2));
+                } else {
+                  setField('adjustment_nio', '');
+                }
+              }}
+              className="mt-1 h-4 w-4"
+            />
+
+            <span>
+              <span className="block text-sm font-semibold text-violet-900">
+                Aplicar ajuste por diferencia
+              </span>
+
+              <span className="mt-1 block text-xs text-violet-800">
+                Existe una diferencia de{' '}
+                <strong>{nio(remainingBeforeAdjustment)}</strong>. Este ajuste
+                es opcional y no se registra como dinero recibido.
+              </span>
+            </span>
+          </label>
+
+          {form.apply_adjustment && (
+            <label className="mt-4 block max-w-xs">
+              <span className="mb-1 block text-sm font-medium text-violet-900">
+                Ajuste en córdobas
+              </span>
+
+              <input
+                className={inputClass}
+                type="text"
+                inputMode="decimal"
+                value={form.adjustment_nio}
+                onChange={(event) =>
+                  setField('adjustment_nio', event.target.value)
+                }
+                placeholder="0.00"
+              />
+
+              <span className="mt-1 block text-xs text-violet-700">
+                Máximo permitido:{' '}
+                {nio(Math.min(MAX_ADJUSTMENT_NIO, remainingBeforeAdjustment))}
+              </span>
+            </label>
+          )}
+        </div>
+      )}
+
       <label className="block">
         <span className="mb-1 block text-sm font-medium">Referencia</span>
 
@@ -1227,25 +1628,40 @@ export default function PaymentReceiptForm({
       </label>
 
       <div className="rounded-lg border border-teal-200 bg-teal-50 p-4">
-        <div className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-3">
+        <div className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-4">
+          <div>
+            <div className="text-slate-500">Total sin ajuste</div>
+
+            <div className="font-bold text-slate-800">
+              {nio(totalWithoutAdjustment)}
+            </div>
+          </div>
+
+          <div>
+            <div className="text-slate-500">Ajuste</div>
+
+            <div className="font-bold text-violet-700">
+              {nio(adjustmentNio)}
+            </div>
+          </div>
+
           <div>
             <div className="text-slate-500">Total aplicado</div>
+
             <div className="font-bold text-teal-800">{nio(totalApplied)}</div>
           </div>
 
           <div>
             <div className="text-slate-500">Saldo después del pago</div>
+
             <div className="font-bold text-slate-800">
               {nio(balanceAfterPayment)}
             </div>
           </div>
+        </div>
 
-          <div>
-            <div className="text-slate-500">Tipo de cambio</div>
-            <div className="font-bold text-slate-800">
-              C$ {exchangeRate.toFixed(4)}
-            </div>
-          </div>
+        <div className="mt-3 border-t border-teal-200 pt-3 text-xs text-slate-600">
+          Tipo de cambio: <strong>C$ {exchangeRate.toFixed(4)}</strong>
         </div>
       </div>
 
@@ -1269,7 +1685,11 @@ export default function PaymentReceiptForm({
           disabled={saving || loadingNumber}
           className="rounded-lg bg-mcqc-petrol px-4 py-2 text-sm font-semibold text-white hover:bg-mcqc-dark disabled:cursor-not-allowed disabled:opacity-60"
         >
-          {saving ? 'Guardando...' : 'Guardar recibo'}
+          {saving
+            ? 'Guardando...'
+            : existingReceipt
+              ? 'Guardar cambios'
+              : 'Guardar recibo'}
         </button>
       </div>
     </form>
