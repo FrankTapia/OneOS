@@ -1,20 +1,19 @@
-name: Subir MCQC One a Bluehost
+name: Subir OneOS a Bluehost
 
 on:
-  push:
-    branches:
-      - main
+  release:
+    types: [published]
   workflow_dispatch:
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
+
     steps:
-      - name: Descargar codigo
+      - name: Descargar codigo del release
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0
-          fetch-tags: true
+          ref: ${{ github.event.release.tag_name }}
 
       - name: Preparar Node.js
         uses: actions/setup-node@v4
@@ -28,6 +27,7 @@ jobs:
         env:
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          VITE_APP_VERSION: ${{ github.event.release.tag_name }}
         run: npm run build
 
       - name: Subir a Bluehost por FTP
