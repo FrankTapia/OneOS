@@ -7,6 +7,7 @@ import {
   type KeyboardEvent,
 } from 'react';
 import { supabase } from '../lib/supabase';
+import { findDuplicateContactMessage } from '../lib/contacts';
 import {
   fmtDate,
   fmtPercent,
@@ -262,7 +263,6 @@ export default function Offers({
   );
   const [clientContacts, setClientContacts] = useState<ContactOption[]>([]);
 
-  // Alta rápida de cliente / contacto / servicio
   const [clientPanel, setClientPanel] = useState(false);
   const [ncLegal, setNcLegal] = useState('');
   const [ncTrade, setNcTrade] = useState('');
@@ -292,7 +292,6 @@ export default function Offers({
     loadOffers();
   }, []);
 
-  // Responder a solicitud externa (Botón "Nueva Oferta" del header o conversión desde Prospectos)
   useEffect(() => {
     if (!draftRequest) return;
     openForm();
@@ -301,12 +300,19 @@ export default function Offers({
       draftRequest.serviceId ||
       draftRequest.description
     ) {
+      const targetClient = draftRequest.clientId
+        ? clients.find((c) => c.id === draftRequest.clientId)
+        : undefined;
+      const clientExempt = Boolean(targetClient?.is_iva_exempt);
+
       setForm((f) => ({
         ...f,
         client_id: draftRequest.clientId || f.client_id,
         service_id: draftRequest.serviceId || f.service_id,
         norms: draftRequest.norms ?? f.norms,
         description: draftRequest.description || f.description,
+        iva_exempt: clientExempt,
+        iva_override: clientExempt ? '' : f.iva_override,
       }));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -354,12 +360,17 @@ export default function Offers({
 
           if (!person) return null;
 
+          const effectiveStatus =
+            person.status === 'active' && row.status === 'active'
+              ? 'active'
+              : 'inactive';
+
           return {
             id: person.id,
             full_name: `${person.first_name} ${person.last_name}`.trim(),
             department: row.department,
             is_primary: row.is_primary,
-            status: person.status,
+            status: effectiveStatus,
           };
         })
         .filter(Boolean) as ContactOption[];
@@ -663,22 +674,43 @@ export default function Offers({
     setDeletingId(offer.id);
     setPageError(null);
 
-    const { data: orders, error: ordersError } = await supabase
-      .from('service_orders')
-      .select('id')
-      .eq('offer_id', offer.id)
-      .limit(1);
+    const [ordersResult, prospectsResult] = await Promise.all([
+      supabase
+        .from('service_orders')
+        .select('id')
+        .eq('offer_id', offer.id)
+        .limit(1),
+      supabase
+        .from('prospects')
+        .select('id')
+        .eq('offer_id', offer.id)
+        .limit(1),
+    ]);
 
-    if (ordersError) {
+    if (ordersResult.error) {
       setDeletingId(null);
-      setPageError(ordersError.message);
+      setPageError(ordersResult.error.message);
       return;
     }
 
-    if (orders && orders.length > 0) {
+    if (prospectsResult.error) {
+      setDeletingId(null);
+      setPageError(prospectsResult.error.message);
+      return;
+    }
+
+    if (ordersResult.data && ordersResult.data.length > 0) {
       setDeletingId(null);
       setPageError(
         'No se puede eliminar esta oferta porque ya tiene una operación relacionada.'
+      );
+      return;
+    }
+
+    if (prospectsResult.data && prospectsResult.data.length > 0) {
+      setDeletingId(null);
+      setPageError(
+        'No se puede eliminar esta oferta porque está vinculada a un prospecto.'
       );
       return;
     }
@@ -688,7 +720,11 @@ export default function Offers({
     setDeletingId(null);
 
     if (error) {
-      setPageError(error.message);
+      setPageError(
+        error.code === '23503'
+          ? 'No se puede eliminar esta oferta porque está vinculada a otro registro.'
+          : error.message
+      );
       return;
     }
 
@@ -761,6 +797,18 @@ export default function Offers({
     }
 
     setMiniSaving(true);
+
+    const dupMsg = await findDuplicateContactMessage({
+      email: mail || null,
+      whatsapp: wa || null,
+    });
+
+    if (dupMsg) {
+      setMiniSaving(false);
+      return setMiniError(
+        `${dupMsg} Si también atiende a esta empresa, vincúlalo en el módulo Contactos.`
+      );
+    }
 
     const { data: person, error: personError } = await supabase
       .from('contact_people')
