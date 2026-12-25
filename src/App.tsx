@@ -122,32 +122,6 @@ export default function App() {
     }
   }
 
-  async function loadDepartments() {
-    const { data, error } = await supabase
-      .from('contact_departments')
-      .select('code, name')
-      .eq('active', true)
-      .order('sort_order')
-      .order('name');
-
-    if (error) {
-      setDepartments(DEPARTMENTS);
-      return;
-    }
-
-    const departmentMap: Record<string, string> = {};
-
-    (data || []).forEach((item) => {
-      departmentMap[item.code] = item.name;
-    });
-
-    setDepartments(
-      Object.keys(departmentMap).length > 0
-        ? departmentMap
-        : DEPARTMENTS
-    );
-  }
-
   async function loadConfig(userId: string) {
     const [
       settingsResult,
@@ -667,6 +641,7 @@ export default function App() {
             <Clients
               clients={clients}
               selectedClient={selectedClient}
+              departments={departments}
               onSelectClient={setSelectedClient}
               onClientsChanged={loadClients}
               onContactCountChanged={loadContactCount}
