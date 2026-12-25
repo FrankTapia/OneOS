@@ -1,6 +1,10 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type { Session } from '@supabase/supabase-js';
-import { supabase, envProblem, isSupabaseConfigured } from './lib/supabase';
+import {
+  supabase,
+  envProblem,
+  isSupabaseConfigured,
+} from './lib/supabase';
 import {
   FALLBACK_OWNERS,
   FALLBACK_SETTINGS,
@@ -45,41 +49,52 @@ import {
   Lock,
   LogOut,
   Mail,
+  Menu,
   Plus,
 } from 'lucide-react';
 
 export default function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(true);
-  const [activeModule, setActiveModule] = useState<ModuleId>('dashboard');
+  const [activeModule, setActiveModule] =
+    useState<ModuleId>('dashboard');
+  const [sidebarOpen, setSidebarOpen] = useState(false);
 
-  const [settings, setSettings] = useState<AppSettings>(FALLBACK_SETTINGS);
-  const [owners, setOwners] = useState<OfferOwner[]>(FALLBACK_OWNERS);
+  const [settings, setSettings] =
+    useState<AppSettings>(FALLBACK_SETTINGS);
+  const [owners, setOwners] =
+    useState<OfferOwner[]>(FALLBACK_OWNERS);
   const [services, setServices] = useState<ServiceItem[]>([]);
   const [norms, setNorms] = useState<NormItem[]>([]);
-  const [voidReasons, setVoidReasons] = useState<VoidReasonItem[]>(
-    FALLBACK_VOID_REASONS
-  );
+  const [voidReasons, setVoidReasons] =
+    useState<VoidReasonItem[]>(FALLBACK_VOID_REASONS);
+  const [departments, setDepartments] =
+    useState<Record<string, string>>(DEPARTMENTS);
   const [isAdmin, setIsAdmin] = useState(false);
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [authError, setAuthError] = useState<string | null>(null);
+  const [authError, setAuthError] =
+    useState<string | null>(null);
 
   const [clients, setClients] = useState<Client[]>([]);
-  const [selectedClient, setSelectedClient] = useState<Client | null>(null);
+  const [selectedClient, setSelectedClient] =
+    useState<Client | null>(null);
   const [contactCount, setContactCount] = useState(0);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] =
+    useState<string | null>(null);
 
-  const [offerDraft, setOfferDraft] = useState<OfferDraftRequest | null>(null);
+  const [offerDraft, setOfferDraft] =
+    useState<OfferDraftRequest | null>(null);
 
   const [ideaNewToken, setIdeaNewToken] = useState(0);
 
-  const [invoiceSearchRequest, setInvoiceSearchRequest] = useState<{
-    token: number;
-    company?: Company;
-    query: string;
-  } | null>(null);
+  const [invoiceSearchRequest, setInvoiceSearchRequest] =
+    useState<{
+      token: number;
+      company?: Company;
+      query: string;
+    } | null>(null);
 
   async function loadClients() {
     const { data, error } = await supabase
@@ -96,7 +111,7 @@ export default function App() {
 
   async function loadContactCount() {
     const { count, error } = await supabase
-      .from('client_contacts')
+      .from('client_contact_links')
       .select('*', {
         count: 'exact',
         head: true,
@@ -107,61 +122,127 @@ export default function App() {
     }
   }
 
+  async function loadDepartments() {
+    const { data, error } = await supabase
+      .from('contact_departments')
+      .select('code, name')
+      .eq('active', true)
+      .order('sort_order')
+      .order('name');
+
+    if (error) {
+      setDepartments(DEPARTMENTS);
+      return;
+    }
+
+    const departmentMap: Record<string, string> = {};
+
+    (data || []).forEach((item) => {
+      departmentMap[item.code] = item.name;
+    });
+
+    setDepartments(
+      Object.keys(departmentMap).length > 0
+        ? departmentMap
+        : DEPARTMENTS
+    );
+  }
+
   async function loadConfig(userId: string) {
-    const [s, o, svc, nrm, vr, admin] = await Promise.all([
+    const [
+      settingsResult,
+      ownersResult,
+      servicesResult,
+      normsResult,
+      voidReasonsResult,
+      adminResult,
+      departmentsResult,
+    ] = await Promise.all([
       fetchSettings(),
       fetchOwners(),
       fetchServices(),
       fetchNorms(),
       fetchVoidReasons(),
       fetchIsAdmin(userId),
+      supabase
+        .from('contact_departments')
+        .select('code, name')
+        .eq('active', true)
+        .order('sort_order')
+        .order('name'),
     ]);
 
-    setSettings(s ?? FALLBACK_SETTINGS);
-    setOwners(o ?? FALLBACK_OWNERS);
-    setServices(svc ?? []);
-    setNorms(nrm ?? []);
-    setVoidReasons(vr ?? FALLBACK_VOID_REASONS);
-    setIsAdmin(admin);
+    setSettings(settingsResult ?? FALLBACK_SETTINGS);
+    setOwners(ownersResult ?? FALLBACK_OWNERS);
+    setServices(servicesResult ?? []);
+    setNorms(normsResult ?? []);
+    setVoidReasons(
+      voidReasonsResult ?? FALLBACK_VOID_REASONS
+    );
+    setIsAdmin(adminResult);
+
+    if (departmentsResult.error) {
+      setDepartments(DEPARTMENTS);
+    } else {
+      const departmentMap: Record<string, string> = {};
+
+      (departmentsResult.data || []).forEach((item) => {
+        departmentMap[item.code] = item.name;
+      });
+
+      setDepartments(
+        Object.keys(departmentMap).length > 0
+          ? departmentMap
+          : DEPARTMENTS
+      );
+    }
   }
 
   useEffect(() => {
     supabase.auth
       .getSession()
-      .then(({ data: { session } }: { data: { session: Session | null } }) => {
-        setSession(session);
+      .then(
+        ({
+          data: { session },
+        }: {
+          data: { session: Session | null };
+        }) => {
+          setSession(session);
 
-        if (session) {
-          loadClients();
-          loadContactCount();
-          loadConfig(session.user.id);
+          if (session) {
+            loadClients();
+            loadContactCount();
+            loadConfig(session.user.id);
+          }
+
+          setLoading(false);
         }
+      );
 
-        setLoading(false);
-      });
+    const { data: listener } =
+      supabase.auth.onAuthStateChange(
+        (_event: unknown, newSession: Session | null) => {
+          setSession(newSession);
 
-    const { data: listener } = supabase.auth.onAuthStateChange(
-      (_event: unknown, newSession: Session | null) => {
-        setSession(newSession);
-
-        if (newSession) {
-          loadClients();
-          loadContactCount();
-          loadConfig(newSession.user.id);
-        } else {
-          setClients([]);
-          setSelectedClient(null);
-          setContactCount(0);
-          setSettings(FALLBACK_SETTINGS);
-          setOwners(FALLBACK_OWNERS);
-          setServices([]);
-          setNorms([]);
-          setVoidReasons(FALLBACK_VOID_REASONS);
-          setIsAdmin(false);
-          setActiveModule('dashboard');
+          if (newSession) {
+            loadClients();
+            loadContactCount();
+            loadConfig(newSession.user.id);
+          } else {
+            setClients([]);
+            setSelectedClient(null);
+            setContactCount(0);
+            setSettings(FALLBACK_SETTINGS);
+            setOwners(FALLBACK_OWNERS);
+            setServices([]);
+            setNorms([]);
+            setVoidReasons(FALLBACK_VOID_REASONS);
+            setDepartments(DEPARTMENTS);
+            setIsAdmin(false);
+            setActiveModule('dashboard');
+          }
         }
-      }
-    );
+      );
 
     return () => listener.subscription.unsubscribe();
   }, []);
@@ -175,23 +256,32 @@ export default function App() {
       return;
     }
 
-    const { error } = await supabase.auth.signInWithPassword({
-      email: email.trim() || 'ftapia@multiconsultores.com',
-      password: password || 'demo123',
-    });
+    const { error } =
+      await supabase.auth.signInWithPassword({
+        email:
+          email.trim() ||
+          'ftapia@multiconsultores.com',
+        password: password || 'demo123',
+      });
 
     if (error) {
-      setAuthError('Correo o contraseña incorrectos: ' + error.message);
+      setAuthError(
+        'Correo o contraseña incorrectos: ' +
+          error.message
+      );
     }
   }
 
   function handleSelectModule(id: ModuleId) {
     setActiveModule(id);
     setSelectedClient(null);
+    setSidebarOpen(false);
   }
 
   function openClientById(clientId: string) {
-    const client = clients.find((c) => c.id === clientId);
+    const client = clients.find(
+      (item) => item.id === clientId
+    );
 
     if (!client) return;
 
@@ -254,7 +344,7 @@ export default function App() {
   if (loading) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-mcqc-surface text-sm text-slate-500">
-        Cargando OS...
+        Cargando OneOS...
       </div>
     );
   }
@@ -264,14 +354,20 @@ export default function App() {
       <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-mcqc-dark to-mcqc-petrol p-4">
         <div className="w-full max-w-sm overflow-hidden rounded-2xl bg-white shadow-xl">
           <div className="bg-mcqc-dark p-6 text-center text-white">
-            <h1 className="text-2xl font-bold">One OS</h1>
+            <h1 className="text-2xl font-bold">
+              One OS
+            </h1>
 
             <p className="mt-1 text-xs text-sky-200">
-              {import.meta.env.VITE_APP_VERSION || 'v1.0.0'}
+              {import.meta.env.VITE_APP_VERSION ||
+                'v1.0.0'}
             </p>
           </div>
 
-          <form onSubmit={handleLogin} className="space-y-4 p-6">
+          <form
+            onSubmit={handleLogin}
+            className="space-y-4 p-6"
+          >
             {authError && (
               <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">
                 {authError}
@@ -333,7 +429,9 @@ export default function App() {
   ).length;
 
   const currentModule =
-    MODULES.find((module) => module.id === activeModule) ?? MODULES[0];
+    MODULES.find(
+      (module) => module.id === activeModule
+    ) ?? MODULES[0];
 
   const ActiveIcon = currentModule.icon;
 
@@ -343,20 +441,39 @@ export default function App() {
         <div className="flex min-w-0 items-center gap-2">
           <button
             type="button"
-            onClick={() => handleSelectModule('dashboard')}
+            onClick={() => setSidebarOpen(true)}
+            className="rounded-lg p-2 text-sky-100 hover:bg-white/10 md:hidden"
+            aria-label="Abrir menú"
+          >
+            <Menu size={20} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              handleSelectModule('dashboard')
+            }
             className="flex shrink-0 items-center gap-2 whitespace-nowrap text-base font-bold transition-colors hover:text-teal-300"
             title="Ir al Dashboard"
           >
             <Building2 className="h-5 w-5 text-teal-400" />
-            <span>OS</span>
+            <span>OneOS</span>
+
+            <span className="text-[10px] font-normal text-sky-300">
+              {import.meta.env.VITE_APP_VERSION ||
+                'Desarrollo'}
+            </span>
           </button>
 
-          <span className="select-none text-white/30">/</span>
+          <span className="select-none text-white/30">
+            /
+          </span>
 
           <div className="flex min-w-0 items-center gap-1.5 text-sm font-medium text-sky-100">
             <ActiveIcon className="h-4 w-4 shrink-0 text-teal-300" />
 
-            {selectedClient && activeModule === 'clientes' ? (
+            {selectedClient &&
+            activeModule === 'clientes' ? (
               <button
                 type="button"
                 onClick={() => setSelectedClient(null)}
@@ -365,18 +482,22 @@ export default function App() {
                 {currentModule.label}
               </button>
             ) : (
-              <span className="truncate">{currentModule.label}</span>
+              <span className="truncate">
+                {currentModule.label}
+              </span>
             )}
 
-            {selectedClient && activeModule === 'clientes' && (
-              <>
-                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-white/40" />
+            {selectedClient &&
+              activeModule === 'clientes' && (
+                <>
+                  <ChevronRight className="h-3.5 w-3.5 shrink-0 text-white/40" />
 
-                <span className="truncate font-semibold text-teal-300">
-                  {selectedClient.trade_name || selectedClient.legal_name}
-                </span>
-              </>
-            )}
+                  <span className="truncate font-semibold text-teal-300">
+                    {selectedClient.trade_name ||
+                      selectedClient.legal_name}
+                  </span>
+                </>
+              )}
           </div>
         </div>
 
@@ -388,7 +509,9 @@ export default function App() {
           >
             <Plus className="h-3.5 w-3.5" />
 
-            <span className="hidden sm:inline">Nueva Oferta</span>
+            <span className="hidden sm:inline">
+              Nueva Oferta
+            </span>
 
             <span className="sm:hidden">Oferta</span>
           </button>
@@ -425,6 +548,8 @@ export default function App() {
           active={activeModule}
           onSelect={handleSelectModule}
           isAdmin={isAdmin}
+          open={sidebarOpen}
+          onClose={() => setSidebarOpen(false)}
         />
 
         <main className="mx-auto w-full min-w-0 max-w-[1600px] flex-1 space-y-5 px-4 py-5 sm:px-6 lg:px-8 xl:px-10">
@@ -452,7 +577,7 @@ export default function App() {
           ) : activeModule === 'contactos' ? (
             <Contacts
               clients={clients}
-              departments={DEPARTMENTS}
+              departments={departments}
               onOpenClient={openClientById}
               onSaved={loadContactCount}
             />
@@ -463,7 +588,10 @@ export default function App() {
               services={services}
               norms={norms}
               onDataChanged={async () => {
-                await Promise.all([loadClients(), loadContactCount()]);
+                await Promise.all([
+                  loadClients(),
+                  loadContactCount(),
+                ]);
               }}
               onCreateOfferFromProspect={triggerNewOffer}
             />
@@ -474,16 +602,22 @@ export default function App() {
               owners={owners}
               services={services}
               norms={norms}
-              departments={DEPARTMENTS}
+              departments={departments}
               draftRequest={offerDraft}
               onDataChanged={() => {
                 loadClients();
                 loadContactCount();
               }}
-              onOpenOperations={() => handleSelectModule('operaciones')}
+              onOpenOperations={() =>
+                handleSelectModule('operaciones')
+              }
             />
           ) : activeModule === 'operaciones' ? (
-            <Operations clients={clients} owners={owners} services={services} />
+            <Operations
+              clients={clients}
+              owners={owners}
+              services={services}
+            />
           ) : activeModule === 'certificados' ? (
             <Certificates clients={clients} />
           ) : activeModule === 'facturacion' ? (
@@ -498,7 +632,9 @@ export default function App() {
             />
           ) : activeModule === 'cuentas_por_cobrar' ? (
             <AccountsReceivable
-              onOpenInvoices={openInvoiceFromAccountsReceivable}
+              onOpenInvoices={
+                openInvoiceFromAccountsReceivable
+              }
             />
           ) : activeModule === 'recibos' ? (
             <Receipts isAdmin={isAdmin} />
@@ -523,7 +659,9 @@ export default function App() {
               services={services}
               norms={norms}
               voidReasons={voidReasons}
-              onChanged={() => loadConfig(session.user.id)}
+              onChanged={() =>
+                loadConfig(session.user.id)
+              }
             />
           ) : (
             <Clients
