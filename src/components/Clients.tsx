@@ -1,20 +1,19 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { supabase } from '../lib/supabase';
 import {
   COUNTRIES,
   countryLabel,
-  escapeLike,
   formatRucInput,
-  normalizeWhatsapp,
   validateRuc,
   WA_RE,
+  normalizeWhatsapp,
 } from '../lib/validators';
-import { clearOtherPrimaries, findDuplicateContactMessage } from '../lib/contacts';
-import { ADDRESS_TYPES, DEPARTMENTS, GEO_DEPARTMENTS, type Address, type Client, type Contact } from '../lib/types';
+import { ADDRESS_TYPES, GEO_DEPARTMENTS } from '../lib/types';
 import Modal from './Modal';
 import {
   AlertTriangle,
   ArrowLeft,
+  Building2,
   Globe,
   Mail,
   MapPin,
@@ -25,25 +24,63 @@ import {
   Users,
 } from 'lucide-react';
 
-interface ContactMatch {
+type ClientStatus = 'active' | 'inactive';
+type ContactStatus = 'active' | 'inactive';
+
+interface Client {
   id: string;
-  client_id: string;
-  full_name: string;
-  email: string | null;
-  whatsapp: string | null;
+  legal_name: string;
+  trade_name: string | null;
+  country: string;
+  ruc: string;
+  status: ClientStatus;
+  is_iva_exempt?: boolean;
+  notes: string | null;
 }
 
-function cleanFilter(s: string): string {
-  return escapeLike(s.replace(/[,()%*\\"]/g, ' ').trim());
+interface SharedContact {
+  person_id: string;
+  client_id: string;
+  first_name: string;
+  last_name: string;
+  full_name: string;
+  department: string;
+  email: string | null;
+  whatsapp: string | null;
+  is_primary: boolean;
+  status: ContactStatus;
+}
+
+interface Address {
+  id: string;
+  client_id: string;
+  type: 'proyecto' | 'contabilidad' | 'otra';
+  address: string;
+  geo_department: string | null;
+  maps_url: string | null;
+  schedule_notes: string | null;
+  is_primary: boolean;
 }
 
 interface ClientsProps {
   clients: Client[];
   selectedClient: Client | null;
-  onSelectClient: (c: Client | null) => void;
+  onSelectClient: (client: Client | null) => void;
   onClientsChanged: () => Promise<void>;
   onContactCountChanged: () => Promise<void>;
 }
+
+const DEPARTMENTS: Record<string, string> = {
+  contabilidad: 'Contabilidad',
+  RRHH: 'RRHH',
+  tesoreria: 'Tesorería',
+  compras: 'Compras',
+  tecnico: 'Técnico',
+  administracion: 'Administración',
+};
+
+const inputClass =
+  'w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-mcqc-petrol focus:outline-none';
 
 export default function Clients({
   clients,
@@ -53,60 +90,87 @@ export default function Clients({
   onContactCountChanged,
 }: ClientsProps) {
   const [search, setSearch] = useState('');
-  const [contacts, setContacts] = useState<Contact[]>([]);
+  const [contacts, setContacts] = useState<SharedContact[]>([]);
   const [addresses, setAddresses] = useState<Address[]>([]);
+  const [loadingDetail, setLoadingDetail] = useState(false);
   const [pageError, setPageError] = useState<string | null>(null);
-  const detailSeq = useRef(0);
 
-  // Modal cliente
   const [clientModal, setClientModal] = useState(false);
   const [editingClient, setEditingClient] = useState<Client | null>(null);
-  const [cLegal, setCLegal] = useState('');
-  const [cTrade, setCTrade] = useState('');
-  const [cCountry, setCCountry] = useState('NI');
-  const [cRuc, setCRuc] = useState('');
-  const [cStatus, setCStatus] = useState<'active' | 'inactive'>('active');
-  const [cIvaExempt, setCIvaExempt] = useState(false);
-  const [cNotes, setCNotes] = useState('');
-  const [clientErr, setClientErr] = useState<string | null>(null);
+  const [clientError, setClientError] = useState<string | null>(null);
   const [savingClient, setSavingClient] = useState(false);
 
-  // Modal contacto
-  const [contactModal, setContactModal] = useState(false);
-  const [editingContact, setEditingContact] = useState<Contact | null>(null);
-  const [kFirst, setKFirst] = useState('');
-  const [kLast, setKLast] = useState('');
-  const [kDept, setKDept] = useState('administracion');
-  const [kEmail, setKEmail] = useState('');
-  const [kWhatsapp, setKWhatsapp] = useState('');
-  const [kPrimary, setKPrimary] = useState(false);
-  const [kStatus, setKStatus] = useState<'active' | 'inactive'>('active');
-  const [contactMatches, setContactMatches] = useState<ContactMatch[]>([]);
-  const [contactErr, setContactErr] = useState<string | null>(null);
-  const [savingContact, setSavingContact] = useState(false);
-  const searchSeq = useRef(0);
+  const [legalName, setLegalName] = useState('');
+  const [tradeName, setTradeName] = useState('');
+  const [country, setCountry] = useState('NI');
+  const [ruc, setRuc] = useState('');
+  const [clientStatus, setClientStatus] = useState<ClientStatus>('active');
+  const [ivaExempt, setIvaExempt] = useState(false);
+  const [notes, setNotes] = useState('');
 
-  // Modal dirección
+  const [contactModal, setContactModal] = useState(false);
+  const [contactError, setContactError] = useState<string | null>(null);
+  const [savingContact, setSavingContact] = useState(false);
+  const [contactPersonId, setContactPersonId] = useState('');
+  const [contactFirstName, setContactFirstName] = useState('');
+  const [contactLastName, setContactLastName] = useState('');
+  const [contactDepartment, setContactDepartment] =
+    useState('administracion');
+  const [contactEmail, setContactEmail] = useState('');
+  const [contactWhatsapp, setContactWhatsapp] = useState('');
+  const [contactPrimary, setContactPrimary] = useState(false);
+
   const [addressModal, setAddressModal] = useState(false);
-  const [editingAddress, setEditingAddress] = useState<Address | null>(null);
-  const [aType, setAType] = useState<Address['type']>('proyecto');
-  const [aAddress, setAAddress] = useState('');
-  const [aGeo, setAGeo] = useState('');
-  const [aMaps, setAMaps] = useState('');
-  const [aSchedule, setASchedule] = useState('');
-  const [aPrimary, setAPrimary] = useState(false);
-  const [addressErr, setAddressErr] = useState<string | null>(null);
+  const [addressError, setAddressError] = useState<string | null>(null);
   const [savingAddress, setSavingAddress] = useState(false);
+  const [editingAddress, setEditingAddress] = useState<Address | null>(null);
+  const [addressType, setAddressType] =
+    useState<Address['type']>('proyecto');
+  const [addressText, setAddressText] = useState('');
+  const [geoDepartment, setGeoDepartment] = useState('');
+  const [mapsUrl, setMapsUrl] = useState('');
+  const [scheduleNotes, setScheduleNotes] = useState('');
+  const [addressPrimary, setAddressPrimary] = useState(false);
+
+  const filteredClients = useMemo(() => {
+    const query = search.trim().toLowerCase();
+
+    if (!query) return clients;
+
+    return clients.filter(
+      (client) =>
+        client.legal_name.toLowerCase().includes(query) ||
+        (client.trade_name || '').toLowerCase().includes(query) ||
+        client.ruc.toLowerCase().includes(query) ||
+        countryLabel(client.country).toLowerCase().includes(query)
+    );
+  }, [clients, search]);
 
   async function loadClientDetail(client: Client) {
-    const seq = ++detailSeq.current;
+    setLoadingDetail(true);
+    setPageError(null);
     onSelectClient(client);
-    const [contactsRes, addressesRes] = await Promise.all([
+
+    const [contactsResult, addressesResult] = await Promise.all([
       supabase
-        .from('client_contacts')
-        .select('*')
+        .from('client_contact_links')
+        .select(`
+          person_id,
+          client_id,
+          department,
+          is_primary,
+          status,
+          contact_people (
+            first_name,
+            last_name,
+            email,
+            whatsapp,
+            status
+          )
+        `)
         .eq('client_id', client.id)
         .order('is_primary', { ascending: false }),
+
       supabase
         .from('client_addresses')
         .select('*')
@@ -114,687 +178,948 @@ export default function Clients({
         .order('is_primary', { ascending: false })
         .order('created_at'),
     ]);
-    if (seq !== detailSeq.current) return;
-    if (contactsRes.error) setPageError(contactsRes.error.message);
-    else setContacts((contactsRes.data || []) as Contact[]);
-    if (addressesRes.error) setPageError(addressesRes.error.message);
-    else setAddresses((addressesRes.data || []) as Address[]);
+
+    if (contactsResult.error) {
+      setPageError(contactsResult.error.message);
+    } else {
+      const mapped = (contactsResult.data || [])
+        .map((row: any) => {
+          const person = row.contact_people;
+          if (!person) return null;
+
+          return {
+            person_id: row.person_id,
+            client_id: row.client_id,
+            first_name: person.first_name,
+            last_name: person.last_name,
+            full_name: `${person.first_name} ${person.last_name}`.trim(),
+            department: row.department,
+            email: person.email,
+            whatsapp: person.whatsapp,
+            is_primary: row.is_primary,
+            status: row.status,
+          };
+        })
+        .filter(Boolean) as SharedContact[];
+
+      setContacts(mapped);
+    }
+
+    if (addressesResult.error) {
+      setPageError(addressesResult.error.message);
+    } else {
+      setAddresses((addressesResult.data || []) as Address[]);
+    }
+
+    setLoadingDetail(false);
   }
 
-  useEffect(() => {
-    if (selectedClient) {
-      loadClientDetail(selectedClient);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedClient?.id]);
-
-  // Búsqueda de duplicados de contacto mientras se escribe
-  useEffect(() => {
-    if (!contactModal) {
-      setContactMatches([]);
-      return;
-    }
-    const first = cleanFilter(kFirst);
-    const last = cleanFilter(kLast);
-    const mail = cleanFilter(kEmail).toLowerCase();
-    const wa = normalizeWhatsapp(kWhatsapp);
-    const filters: string[] = [];
-    if (first.length >= 2 && last.length >= 2) filters.push(`full_name.ilike.%${first} ${last}%`);
-    if (mail.includes('@')) filters.push(`email.ilike.${mail}`);
-    if (WA_RE.test(wa)) filters.push(`whatsapp.eq.${wa}`);
-    if (filters.length === 0) {
-      setContactMatches([]);
-      return;
-    }
-
-    const seq = ++searchSeq.current;
-    const timer = setTimeout(async () => {
-      let q = supabase
-        .from('client_contacts')
-        .select('id, client_id, full_name, email, whatsapp')
-        .or(filters.join(','))
-        .limit(5);
-      if (editingContact) q = q.neq('id', editingContact.id);
-      const { data } = await q;
-      if (seq === searchSeq.current) setContactMatches((data || []) as ContactMatch[]);
-    }, 300);
-    return () => clearTimeout(timer);
-  }, [contactModal, kFirst, kLast, kEmail, kWhatsapp, editingContact]);
-
   function openClientForm(client?: Client) {
-    setClientErr(null);
     setEditingClient(client || null);
-    setCLegal(client?.legal_name || '');
-    setCTrade(client?.trade_name || '');
-    setCCountry(client?.country || 'NI');
-    setCRuc(client?.ruc || '');
-    setCStatus(client?.status || 'active');
-    setCIvaExempt(Boolean(client?.is_iva_exempt));
-    setCNotes(client?.notes || '');
+    setClientError(null);
+    setLegalName(client?.legal_name || '');
+    setTradeName(client?.trade_name || '');
+    setCountry(client?.country || 'NI');
+    setRuc(client?.ruc || '');
+    setClientStatus(client?.status || 'active');
+    setIvaExempt(Boolean(client?.is_iva_exempt));
+    setNotes(client?.notes || '');
     setClientModal(true);
   }
 
-  const rucNorm = cRuc.trim().toUpperCase();
-  const legalQ = cLegal.trim().toLowerCase();
-  const tradeQ = cTrade.trim().toLowerCase();
-  const clientMatches = clientModal
-    ? clients
-        .filter((c) => {
-          if (c.id === editingClient?.id) return false;
-          if (rucNorm.length >= 4 && c.ruc.includes(rucNorm)) return true;
-          const names = [c.legal_name, c.trade_name || ''].map((n) => n.toLowerCase());
-          return [legalQ, tradeQ].some(
-            (q) => q.length >= 3 && names.some((n) => n.includes(q) || (n.length >= 3 && q.includes(n)))
-          );
-        })
-        .slice(0, 5)
-    : [];
-  const rucTaken = clientMatches.find((c) => c.ruc === rucNorm);
+  async function saveClient(event: FormEvent) {
+    event.preventDefault();
+    setClientError(null);
 
-  async function saveClient(e: FormEvent) {
-    e.preventDefault();
-    setClientErr(null);
-    const ruc = cRuc.trim().toUpperCase();
-    const rucMsg = validateRuc(ruc, cCountry);
-    if (rucMsg) return setClientErr(rucMsg);
-    if (rucTaken) return setClientErr(`Ese RUC ya está registrado para "${rucTaken.legal_name}".`);
+    const cleanRuc = ruc.trim().toUpperCase();
+    const validationError = validateRuc(cleanRuc, country);
 
-    const payload = {
-      legal_name: cLegal.trim(),
-      trade_name: cTrade.trim() || null,
-      country: cCountry,
-      ruc,
-      status: cStatus,
-      is_iva_exempt: cIvaExempt,
-      notes: cNotes.trim() || null,
-    };
+    if (validationError) {
+      setClientError(validationError);
+      return;
+    }
 
     setSavingClient(true);
-    const res = editingClient
-      ? await supabase.from('clients').update(payload).eq('id', editingClient.id).select().single()
+
+    const payload = {
+      legal_name: legalName.trim(),
+      trade_name: tradeName.trim() || null,
+      country,
+      ruc: cleanRuc,
+      status: clientStatus,
+      is_iva_exempt: ivaExempt,
+      notes: notes.trim() || null,
+    };
+
+    const result = editingClient
+      ? await supabase
+          .from('clients')
+          .update(payload)
+          .eq('id', editingClient.id)
+          .select()
+          .single()
       : await supabase.from('clients').insert(payload).select().single();
+
     setSavingClient(false);
 
-    if (res.error) {
-      return setClientErr(
-        res.error.code === '23505' ? 'Ese RUC ya está registrado en otro cliente.' : res.error.message
-      );
+    if (result.error) {
+      setClientError(result.error.message);
+      return;
     }
 
     setClientModal(false);
     await onClientsChanged();
+
     if (selectedClient && editingClient?.id === selectedClient.id) {
-      onSelectClient(res.data as Client);
+      onSelectClient(result.data as Client);
     }
   }
 
-  function openContactForm(contact?: Contact) {
-    setContactErr(null);
-    setEditingContact(contact || null);
-    setKFirst(contact?.first_name || '');
-    setKLast(contact?.last_name || '');
-    setKDept(contact?.department || 'administracion');
-    setKEmail(contact?.email || '');
-    setKWhatsapp(contact?.whatsapp || '');
-    setKPrimary(contact?.is_primary || false);
-    setKStatus(contact?.status || 'active');
-    setContactMatches([]);
+  function openContactForm(contact?: SharedContact) {
+    setContactError(null);
+
+    if (contact) {
+      setContactPersonId(contact.person_id);
+      setContactFirstName(contact.first_name);
+      setContactLastName(contact.last_name);
+      setContactDepartment(contact.department);
+      setContactEmail(contact.email || '');
+      setContactWhatsapp(contact.whatsapp || '');
+      setContactPrimary(contact.is_primary);
+    } else {
+      setContactPersonId('');
+      setContactFirstName('');
+      setContactLastName('');
+      setContactDepartment('administracion');
+      setContactEmail('');
+      setContactWhatsapp('');
+      setContactPrimary(false);
+    }
+
     setContactModal(true);
   }
 
-  async function saveContact(e: FormEvent) {
-    e.preventDefault();
+  async function saveContact(event: FormEvent) {
+    event.preventDefault();
+
     if (!selectedClient) return;
-    setContactErr(null);
-    const whatsapp = normalizeWhatsapp(kWhatsapp);
-    if (whatsapp && !WA_RE.test(whatsapp)) {
-      return setContactErr('WhatsApp inválido. Usa +50588758899 (o 8 dígitos para agregar +505).');
+
+    setContactError(null);
+
+    const first = contactFirstName.trim();
+    const last = contactLastName.trim();
+    const email = contactEmail.trim().toLowerCase();
+    const whatsapp = normalizeWhatsapp(contactWhatsapp);
+
+    if (!first || !last) {
+      setContactError('Escribe nombre y apellido.');
+      return;
     }
-    const mail = kEmail.trim().toLowerCase();
+
+    if (whatsapp && !WA_RE.test(whatsapp)) {
+      setContactError('WhatsApp inválido.');
+      return;
+    }
 
     setSavingContact(true);
-    const dupMsg = await findDuplicateContactMessage({ email: mail, whatsapp, excludeId: editingContact?.id });
-    if (dupMsg) {
-      setSavingContact(false);
-      return setContactErr(dupMsg);
-    }
-    if (kPrimary) {
-      const clearErr = await clearOtherPrimaries(selectedClient.id, editingContact?.id);
-      if (clearErr) {
+
+    let personId = contactPersonId;
+
+    if (personId) {
+      const { error } = await supabase
+        .from('contact_people')
+        .update({
+          first_name: first,
+          last_name: last,
+          email: email || null,
+          whatsapp: whatsapp || null,
+        })
+        .eq('id', personId);
+
+      if (error) {
         setSavingContact(false);
-        return setContactErr(clearErr);
+        setContactError(error.message);
+        return;
+      }
+    } else {
+      const { data, error } = await supabase
+        .from('contact_people')
+        .insert({
+          first_name: first,
+          last_name: last,
+          email: email || null,
+          whatsapp: whatsapp || null,
+          status: 'active',
+        })
+        .select('id')
+        .single();
+
+      if (error || !data) {
+        setSavingContact(false);
+        setContactError(error?.message || 'No se pudo crear el contacto.');
+        return;
+      }
+
+      personId = data.id;
+    }
+
+    if (contactPrimary) {
+      const { error } = await supabase
+        .from('client_contact_links')
+        .update({ is_primary: false })
+        .eq('client_id', selectedClient.id)
+        .eq('is_primary', true)
+        .neq('person_id', personId);
+
+      if (error) {
+        setSavingContact(false);
+        setContactError(error.message);
+        return;
       }
     }
 
-    const payload = {
-      client_id: selectedClient.id,
-      first_name: kFirst.trim(),
-      last_name: kLast.trim(),
-      department: kDept,
-      email: mail || null,
-      whatsapp: whatsapp || null,
-      is_primary: kPrimary,
-      status: kStatus,
-    };
+    const { error: linkError } = await supabase
+      .from('client_contact_links')
+      .upsert(
+        {
+          person_id: personId,
+          client_id: selectedClient.id,
+          department: contactDepartment,
+          is_primary: contactPrimary,
+          status: 'active',
+        },
+        { onConflict: 'person_id,client_id' }
+      );
 
-    const { error } = editingContact
-      ? await supabase.from('client_contacts').update(payload).eq('id', editingContact.id)
-      : await supabase.from('client_contacts').insert(payload);
     setSavingContact(false);
 
-    if (error) return setContactErr(error.message);
+    if (linkError) {
+      setContactError(linkError.message);
+      return;
+    }
+
     setContactModal(false);
     await loadClientDetail(selectedClient);
     await onContactCountChanged();
   }
 
   function openAddressForm(address?: Address) {
-    setAddressErr(null);
+    setAddressError(null);
     setEditingAddress(address || null);
-    const type = address?.type || 'proyecto';
-    setAType(type);
-    setAAddress(address?.address || '');
-    setAGeo(address?.geo_department || '');
-    setAMaps(address?.maps_url || '');
-    setASchedule(address?.schedule_notes || '');
-    setAPrimary(address ? address.is_primary : !addresses.some((a) => a.type === type));
+    setAddressType(address?.type || 'proyecto');
+    setAddressText(address?.address || '');
+    setGeoDepartment(address?.geo_department || '');
+    setMapsUrl(address?.maps_url || '');
+    setScheduleNotes(address?.schedule_notes || '');
+    setAddressPrimary(
+      address
+        ? address.is_primary
+        : !addresses.some((item) => item.type === 'proyecto')
+    );
     setAddressModal(true);
   }
 
-  async function saveAddress(e: FormEvent) {
-    e.preventDefault();
+  async function saveAddress(event: FormEvent) {
+    event.preventDefault();
+
     if (!selectedClient) return;
-    setAddressErr(null);
-    const maps = aMaps.trim();
-    if (maps && !/^https?:\/\//i.test(maps)) {
-      return setAddressErr('El enlace de Google Maps debe empezar con http:// o https://');
+
+    setAddressError(null);
+
+    if (mapsUrl && !/^https?:\/\//i.test(mapsUrl.trim())) {
+      setAddressError('El enlace debe empezar con http:// o https://');
+      return;
+    }
+
+    setSavingAddress(true);
+
+    if (addressPrimary) {
+      const { error } = await supabase
+        .from('client_addresses')
+        .update({ is_primary: false })
+        .eq('client_id', selectedClient.id)
+        .eq('type', addressType)
+        .eq('is_primary', true);
+
+      if (error) {
+        setSavingAddress(false);
+        setAddressError(error.message);
+        return;
+      }
     }
 
     const payload = {
       client_id: selectedClient.id,
-      type: aType,
-      address: aAddress.trim(),
-      geo_department: aGeo || null,
-      maps_url: maps || null,
-      schedule_notes: aSchedule.trim() || null,
-      is_primary: aPrimary,
+      type: addressType,
+      address: addressText.trim(),
+      geo_department: geoDepartment || null,
+      maps_url: mapsUrl.trim() || null,
+      schedule_notes: scheduleNotes.trim() || null,
+      is_primary: addressPrimary,
     };
 
-    setSavingAddress(true);
-    if (aPrimary) {
-      let q = supabase
-        .from('client_addresses')
-        .update({ is_primary: false })
-        .eq('client_id', selectedClient.id)
-        .eq('type', aType)
-        .eq('is_primary', true);
-      if (editingAddress) q = q.neq('id', editingAddress.id);
-      const { error: clearError } = await q;
-      if (clearError) {
-        setSavingAddress(false);
-        return setAddressErr(clearError.message);
-      }
-    }
-
-    const { error } = editingAddress
-      ? await supabase.from('client_addresses').update(payload).eq('id', editingAddress.id)
+    const result = editingAddress
+      ? await supabase
+          .from('client_addresses')
+          .update(payload)
+          .eq('id', editingAddress.id)
       : await supabase.from('client_addresses').insert(payload);
+
     setSavingAddress(false);
 
-    if (error) return setAddressErr(error.message);
+    if (result.error) {
+      setAddressError(result.error.message);
+      return;
+    }
+
     setAddressModal(false);
     await loadClientDetail(selectedClient);
   }
 
-  const filteredClients = clients.filter((c) => {
-    const q = search.toLowerCase();
+  const inputClass =
+    'w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-mcqc-petrol focus:outline-none';
+
+  if (selectedClient) {
     return (
-      c.legal_name.toLowerCase().includes(q) ||
-      (c.trade_name || '').toLowerCase().includes(q) ||
-      (c.ruc || '').toLowerCase().includes(q) ||
-      countryLabel(c.country).toLowerCase().includes(q)
-    );
-  });
+      <div className="space-y-5">
+        {pageError && (
+          <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">
+            {pageError}
+          </div>
+        )}
 
-  const inputCls = 'w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-mcqc-petrol';
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={() => onSelectClient(null)}
+            className="inline-flex items-center gap-1.5 text-sm font-medium text-mcqc-petrol hover:underline"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            Volver a empresas
+          </button>
 
-  return (
-    <div className="space-y-5">
-      {pageError && (
-        <div className="p-3 text-sm bg-rose-50 text-rose-700 border border-rose-200 rounded-lg flex justify-between">
-          <span>{pageError}</span>
-          <button type="button" onClick={() => setPageError(null)} className="underline text-xs">Cerrar</button>
+          <button
+            type="button"
+            onClick={() => openClientForm(selectedClient)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm hover:bg-slate-50"
+          >
+            <Pencil className="h-4 w-4" />
+            Editar empresa
+          </button>
         </div>
-      )}
 
-      {selectedClient ? (
-        <div className="space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <button
-              type="button"
-              onClick={() => onSelectClient(null)}
-              className="inline-flex items-center gap-1.5 text-sm font-medium text-mcqc-petrol hover:underline"
+        <section className="space-y-2 rounded-xl border border-slate-200 bg-white p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-xl font-bold text-mcqc-dark">
+              {selectedClient.legal_name}
+            </h2>
+
+            <span
+              className={`text-xs font-semibold ${
+                selectedClient.status === 'active'
+                  ? 'text-emerald-700'
+                  : 'text-slate-500'
+              }`}
             >
-              <ArrowLeft className="w-4 h-4" /> Volver a clientes
-            </button>
-            <button
-              type="button"
-              onClick={() => openClientForm(selectedClient)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm bg-white border border-slate-200 rounded-lg hover:bg-slate-50"
-            >
-              <Pencil className="w-4 h-4" /> Editar cliente
-            </button>
+              {selectedClient.status === 'active' ? 'Activo' : 'Inactivo'}
+            </span>
           </div>
 
-          <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-xl font-bold text-mcqc-dark">{selectedClient.legal_name}</h2>
-              <div className="flex items-center gap-2.5">
-                {selectedClient.is_iva_exempt && (
-                  <span className="text-xs font-medium text-amber-700">Exonerado de IVA</span>
-                )}
-                <span className={`text-xs font-semibold ${selectedClient.status === 'active' ? 'text-emerald-700' : 'text-slate-500'}`}>
-                  {selectedClient.status === 'active' ? 'Activo' : 'Inactivo'}
-                </span>
-              </div>
-            </div>
-            <p className="text-sm text-slate-500 flex flex-wrap items-center gap-2">
-              <span>{selectedClient.trade_name || 'Sin nombre comercial'}</span>
-              <span aria-hidden="true">·</span>
-              <span className="inline-flex items-center gap-1"><Globe className="w-3.5 h-3.5" /> {countryLabel(selectedClient.country)}</span>
-              <span aria-hidden="true">·</span>
-              <span className="font-mono">RUC: {selectedClient.ruc}</span>
+          <p className="flex flex-wrap items-center gap-2 text-sm text-slate-500">
+            <span>{selectedClient.trade_name || 'Sin nombre comercial'}</span>
+            <span>·</span>
+            <span className="inline-flex items-center gap-1">
+              <Globe className="h-3.5 w-3.5" />
+              {countryLabel(selectedClient.country)}
+            </span>
+            <span>·</span>
+            <span className="font-mono">RUC: {selectedClient.ruc}</span>
+          </p>
+
+          {selectedClient.notes && (
+            <p className="border-t border-slate-100 pt-2 text-sm text-slate-600">
+              {selectedClient.notes}
             </p>
-            {selectedClient.notes && (
-              <p className="text-sm text-slate-600 pt-2 border-t border-slate-100">{selectedClient.notes}</p>
-            )}
-          </div>
+          )}
+        </section>
 
-          <div className="flex items-center justify-between">
-            <h3 className="text-base font-bold text-mcqc-dark flex items-center gap-2">
-              <Users className="w-4 h-4" /> Contactos ({contacts.length})
-            </h3>
-            <button
-              type="button"
-              onClick={() => openContactForm()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium bg-mcqc-petrol text-white rounded-lg hover:bg-mcqc-dark"
-            >
-              <Plus className="w-4 h-4" /> Nuevo Contacto
-            </button>
-          </div>
+        <div className="flex items-center justify-between">
+          <h3 className="flex items-center gap-2 text-base font-bold text-mcqc-dark">
+            <Users className="h-4 w-4" />
+            Contactos ({contacts.length})
+          </h3>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {contacts.map((ct) => (
-              <div key={ct.id} className="bg-white p-4 rounded-xl border border-slate-200 space-y-2">
-                <div className="flex justify-between items-start gap-2">
+          <button
+            type="button"
+            onClick={() => openContactForm()}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-mcqc-petrol px-3.5 py-2 text-sm font-medium text-white hover:bg-mcqc-dark"
+          >
+            <Plus className="h-4 w-4" />
+            Nuevo contacto
+          </button>
+        </div>
+
+        {loadingDetail ? (
+          <p className="text-sm text-slate-500">Cargando información...</p>
+        ) : (
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            {contacts.map((contact) => (
+              <article
+                key={`${contact.client_id}-${contact.person_id}`}
+                className="space-y-2 rounded-xl border border-slate-200 bg-white p-4"
+              >
+                <div className="flex items-start justify-between gap-2">
                   <div>
                     <p className="font-semibold text-mcqc-dark">
-                      {ct.full_name}
-                      {ct.status === 'inactive' && <span className="ml-2 text-xs text-slate-400">(Inactivo)</span>}
+                      {contact.full_name}
                     </p>
+
                     <p className="text-xs text-slate-500">
-                      {DEPARTMENTS[ct.department] || ct.department}
-                      {ct.is_primary && <> · <span className="text-teal-700 font-medium">Principal</span></>}
+                      {DEPARTMENTS[contact.department] ||
+                        contact.department}
+
+                      {contact.is_primary && (
+                        <span className="font-medium text-teal-700">
+                          {' '}
+                          · Principal
+                        </span>
+                      )}
                     </p>
                   </div>
+
                   <button
                     type="button"
-                    onClick={() => openContactForm(ct)}
-                    className="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg"
+                    onClick={() => openContactForm(contact)}
+                    className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
                     title="Editar contacto"
                   >
-                    <Pencil className="w-4 h-4" />
+                    <Pencil className="h-4 w-4" />
                   </button>
                 </div>
-                <div className="text-xs text-slate-600 space-y-1">
-                  {ct.email && <p className="flex items-center gap-1.5"><Mail className="w-3.5 h-3.5 text-slate-400" /> {ct.email}</p>}
-                  {ct.whatsapp && (
-                    <a
-                      href={`https://wa.me/${ct.whatsapp.replace(/\D/g, '')}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 text-emerald-700 font-medium hover:underline"
-                    >
-                      <MessageCircle className="w-3.5 h-3.5" /> WhatsApp: {ct.whatsapp}
-                    </a>
-                  )}
-                </div>
-              </div>
+
+                {contact.email && (
+                  <p className="flex items-center gap-1.5 text-xs text-slate-600">
+                    <Mail className="h-3.5 w-3.5 text-slate-400" />
+                    {contact.email}
+                  </p>
+                )}
+
+                {contact.whatsapp && (
+                  <a
+                    href={`https://wa.me/${contact.whatsapp.replace(/\D/g, '')}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 hover:underline"
+                  >
+                    <MessageCircle className="h-3.5 w-3.5" />
+                    WhatsApp: {contact.whatsapp}
+                  </a>
+                )}
+              </article>
             ))}
+
             {contacts.length === 0 && (
-              <p className="text-sm text-slate-500 col-span-full bg-white p-6 rounded-xl border border-slate-200 text-center">
-                Este cliente aún no tiene contactos registrados.
+              <p className="col-span-full rounded-xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-500">
+                Esta empresa aún no tiene contactos.
               </p>
             )}
           </div>
+        )}
 
-          <div className="flex items-center justify-between pt-2">
-            <h3 className="text-base font-bold text-mcqc-dark flex items-center gap-2">
-              <MapPin className="w-4 h-4" /> Direcciones ({addresses.length})
-            </h3>
-            <button
-              type="button"
-              onClick={() => openAddressForm()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium bg-mcqc-petrol text-white rounded-lg hover:bg-mcqc-dark"
-            >
-              <Plus className="w-4 h-4" /> Nueva Dirección
-            </button>
-          </div>
+        <div className="flex items-center justify-between pt-2">
+          <h3 className="flex items-center gap-2 text-base font-bold text-mcqc-dark">
+            <MapPin className="h-4 w-4" />
+            Direcciones ({addresses.length})
+          </h3>
 
-          {(['proyecto', 'contabilidad', 'otra'] as const).map((type) => {
-            const list = addresses.filter((a) => a.type === type);
-            if (list.length === 0) return null;
-            return (
-              <div key={type} className="space-y-2">
-                <p className="text-xs font-semibold text-slate-500">{ADDRESS_TYPES[type]}</p>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {list.map((a) => (
-                    <div key={a.id} className="bg-white p-4 rounded-xl border border-slate-200 space-y-2">
-                      <div className="flex justify-between items-start gap-2">
-                        <div>
-                          <p className="text-sm font-semibold text-mcqc-dark">
-                            {a.address}
-                            {a.is_primary && <span className="ml-2 text-xs font-medium text-teal-700">· Principal</span>}
+          <button
+            type="button"
+            onClick={() => openAddressForm()}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-mcqc-petrol px-3.5 py-2 text-sm font-medium text-white hover:bg-mcqc-dark"
+          >
+            <Plus className="h-4 w-4" />
+            Nueva dirección
+          </button>
+        </div>
+
+        {(['proyecto', 'contabilidad', 'otra'] as const).map((type) => {
+          const list = addresses.filter((address) => address.type === type);
+
+          if (list.length === 0) return null;
+
+          return (
+            <div key={type} className="space-y-2">
+              <p className="text-xs font-semibold text-slate-500">
+                {ADDRESS_TYPES[type]}
+              </p>
+
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                {list.map((address) => (
+                  <article
+                    key={address.id}
+                    className="space-y-2 rounded-xl border border-slate-200 bg-white p-4"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="text-sm font-semibold text-mcqc-dark">
+                          {address.address}
+
+                          {address.is_primary && (
+                            <span className="ml-2 text-xs font-medium text-teal-700">
+                              · Principal
+                            </span>
+                          )}
+                        </p>
+
+                        {address.geo_department && (
+                          <p className="text-xs text-slate-500">
+                            {address.geo_department}
                           </p>
-                          {a.geo_department && <p className="text-xs text-slate-500">{a.geo_department}</p>}
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => openAddressForm(a)}
-                          className="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg"
-                          title="Editar dirección"
-                        >
-                          <Pencil className="w-4 h-4" />
-                        </button>
-                      </div>
-                      <div className="text-xs text-slate-600 space-y-1">
-                        {a.schedule_notes && <p className="text-slate-500">Horario/notas: {a.schedule_notes}</p>}
-                        {a.maps_url && (
-                          <a
-                            href={a.maps_url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1.5 text-mcqc-petrol font-medium hover:underline"
-                          >
-                            <MapPin className="w-3.5 h-3.5" /> Abrir en Google Maps
-                          </a>
                         )}
                       </div>
+
+                      <button
+                        type="button"
+                        onClick={() => openAddressForm(address)}
+                        className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
+                        title="Editar dirección"
+                      >
+                        <Pencil className="h-4 w-4" />
+                      </button>
                     </div>
-                  ))}
-                </div>
+
+                    {address.schedule_notes && (
+                      <p className="text-xs text-slate-500">
+                        Horario/notas: {address.schedule_notes}
+                      </p>
+                    )}
+
+                    {address.maps_url && (
+                      <a
+                        href={address.maps_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 text-xs font-medium text-mcqc-petrol hover:underline"
+                      >
+                        <MapPin className="h-3.5 w-3.5" />
+                        Abrir en Google Maps
+                      </a>
+                    )}
+                  </article>
+                ))}
               </div>
-            );
-          })}
-          {addresses.length === 0 && (
-            <p className="text-sm text-slate-500 bg-white p-6 rounded-xl border border-slate-200 text-center">
-              Este cliente aún no tiene direcciones registradas.
-            </p>
-          )}
-        </div>
-      ) : (
-        <div className="space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <h1 className="text-2xl font-bold text-mcqc-dark">Empresas Clientes</h1>
-              <p className="text-sm text-slate-500">
-                Nicaragua exige RUC de 14 caracteres; clientes de otros países aceptan identificación fiscal abierta.
-              </p>
             </div>
-            <button
-              type="button"
-              onClick={() => openClientForm()}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-mcqc-petrol text-white rounded-lg hover:bg-mcqc-dark self-start whitespace-nowrap shrink-0"
-            >
-              <Plus className="w-4 h-4" /> Nuevo Cliente
-            </button>
-          </div>
+          );
+        })}
 
-          <div className="relative bg-white rounded-xl border border-slate-200">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Buscar por razón social, nombre comercial, país o RUC..."
-              className="w-full pl-10 pr-4 py-2.5 text-sm rounded-xl focus:outline-none"
-            />
-          </div>
+        {addresses.length === 0 && (
+          <p className="rounded-xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-500">
+            Esta empresa aún no tiene direcciones.
+          </p>
+        )}
 
-          <div className="bg-white rounded-xl border border-slate-200 divide-y divide-slate-100">
-            {filteredClients.map((c) => (
-              <div
-                key={c.id}
-                onClick={() => loadClientDetail(c)}
-                className="p-4 flex items-center justify-between gap-3 hover:bg-slate-50 cursor-pointer transition-colors"
-              >
-                <div className="min-w-0">
-                  <p className="font-semibold text-mcqc-dark truncate">{c.legal_name}</p>
-                  <p className="text-xs text-slate-500 flex flex-wrap items-center gap-1.5 mt-0.5">
-                    <span>{c.trade_name || 'Sin nombre comercial'}</span>
-                    <span aria-hidden="true">·</span>
-                    <span>{countryLabel(c.country)}</span>
-                    <span aria-hidden="true">·</span>
-                    <span className="font-mono">RUC: {c.ruc}</span>
-                  </p>
-                </div>
-                <div className="flex items-center gap-3 shrink-0">
-                  {c.is_iva_exempt && (
-                    <span className="text-xs font-medium text-amber-700">Exonerado IVA</span>
-                  )}
-                  <span className={`text-xs font-medium ${c.status === 'active' ? 'text-emerald-700' : 'text-slate-400'}`}>
-                    {c.status === 'active' ? 'Activo' : 'Inactivo'}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      openClientForm(c);
-                    }}
-                    className="p-1.5 text-slate-500 hover:bg-slate-200 rounded-lg"
-                    title="Editar"
-                  >
-                    <Pencil className="w-4 h-4" />
-                  </button>
-                </div>
+        <Modal
+          open={contactModal}
+          onClose={() => setContactModal(false)}
+          title={contactPersonId ? 'Editar contacto' : 'Nuevo contacto'}
+        >
+          <form onSubmit={saveContact} className="space-y-3">
+            {contactError && (
+              <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">
+                {contactError}
               </div>
-            ))}
-            {filteredClients.length === 0 && (
-              <p className="p-8 text-center text-sm text-slate-500">No hay clientes que coincidan.</p>
             )}
-          </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                required
+                placeholder="Nombre *"
+                value={contactFirstName}
+                onChange={(event) =>
+                  setContactFirstName(event.target.value)
+                }
+                className={inputClass}
+              />
+
+              <input
+                required
+                placeholder="Apellido *"
+                value={contactLastName}
+                onChange={(event) =>
+                  setContactLastName(event.target.value)
+                }
+                className={inputClass}
+              />
+            </div>
+
+            <select
+              value={contactDepartment}
+              onChange={(event) =>
+                setContactDepartment(event.target.value)
+              }
+              className={`${inputClass} bg-white`}
+            >
+              {Object.entries(DEPARTMENTS).map(([key, label]) => (
+                <option key={key} value={key}>
+                  {label}
+                </option>
+              ))}
+            </select>
+
+            <input
+              type="email"
+              placeholder="Correo electrónico"
+              value={contactEmail}
+              onChange={(event) => setContactEmail(event.target.value)}
+              className={inputClass}
+            />
+
+            <input
+              placeholder="WhatsApp (+50588758899)"
+              value={contactWhatsapp}
+              onChange={(event) =>
+                setContactWhatsapp(event.target.value)
+              }
+              onBlur={() =>
+                setContactWhatsapp(normalizeWhatsapp(contactWhatsapp))
+              }
+              className={inputClass}
+            />
+
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={contactPrimary}
+                onChange={(event) =>
+                  setContactPrimary(event.target.checked)
+                }
+              />
+              Contacto principal para esta empresa
+            </label>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setContactModal(false)}
+                className="rounded-lg bg-slate-100 px-4 py-2 text-sm"
+              >
+                Cancelar
+              </button>
+
+              <button
+                type="submit"
+                disabled={savingContact}
+                className="rounded-lg bg-mcqc-petrol px-4 py-2 text-sm font-medium text-white disabled:opacity-60"
+              >
+                {savingContact ? 'Guardando...' : 'Guardar'}
+              </button>
+            </div>
+          </form>
+        </Modal>
+
+        <Modal
+          open={addressModal}
+          onClose={() => setAddressModal(false)}
+          title={editingAddress ? 'Editar dirección' : 'Nueva dirección'}
+        >
+          <form onSubmit={saveAddress} className="space-y-3">
+            {addressError && (
+              <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">
+                {addressError}
+              </div>
+            )}
+
+            <select
+              value={addressType}
+              onChange={(event) =>
+                setAddressType(event.target.value as Address['type'])
+              }
+              className={`${inputClass} bg-white`}
+            >
+              {Object.entries(ADDRESS_TYPES).map(([key, label]) => (
+                <option key={key} value={key}>
+                  {label}
+                </option>
+              ))}
+            </select>
+
+            <textarea
+              required
+              rows={2}
+              placeholder="Dirección *"
+              value={addressText}
+              onChange={(event) => setAddressText(event.target.value)}
+              className={inputClass}
+            />
+
+            <select
+              value={geoDepartment}
+              onChange={(event) => setGeoDepartment(event.target.value)}
+              className={`${inputClass} bg-white`}
+            >
+              <option value="">Departamento (opcional)</option>
+
+              {GEO_DEPARTMENTS.map((department) => (
+                <option key={department} value={department}>
+                  {department}
+                </option>
+              ))}
+            </select>
+
+            <input
+              placeholder="Enlace de Google Maps"
+              value={mapsUrl}
+              onChange={(event) => setMapsUrl(event.target.value)}
+              className={inputClass}
+            />
+
+            <input
+              placeholder="Horario / notas"
+              value={scheduleNotes}
+              onChange={(event) => setScheduleNotes(event.target.value)}
+              className={inputClass}
+            />
+
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={addressPrimary}
+                onChange={(event) =>
+                  setAddressPrimary(event.target.checked)
+                }
+              />
+              Dirección principal
+            </label>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setAddressModal(false)}
+                className="rounded-lg bg-slate-100 px-4 py-2 text-sm"
+              >
+                Cancelar
+              </button>
+
+              <button
+                type="submit"
+                disabled={savingAddress}
+                className="rounded-lg bg-mcqc-petrol px-4 py-2 text-sm font-medium text-white disabled:opacity-60"
+              >
+                {savingAddress ? 'Guardando...' : 'Guardar'}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      {pageError && (
+        <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">
+          {pageError}
         </div>
       )}
 
-      <Modal open={clientModal} onClose={() => setClientModal(false)} title={editingClient ? 'Editar Cliente' : 'Nuevo Cliente'}>
-        <form onSubmit={saveClient} className="space-y-3">
-          {clientErr && (
-            <div className="p-3 text-sm bg-rose-50 text-rose-700 border border-rose-200 rounded-lg">{clientErr}</div>
-          )}
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">Razón social *</label>
-            <input required value={cLegal} onChange={(e) => setCLegal(e.target.value)} className={inputCls} />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">Nombre comercial</label>
-            <input value={cTrade} onChange={(e) => setCTrade(e.target.value)} className={inputCls} />
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">País *</label>
-              <select
-                value={cCountry}
-                onChange={(e) => {
-                  const next = e.target.value;
-                  setCCountry(next);
-                  if (next === 'NI') setCRuc((prev) => formatRucInput(prev, 'NI'));
-                }}
-                className={`${inputCls} bg-white`}
-              >
-                {COUNTRIES.map((c) => (
-                  <option key={c.code} value={c.code}>{c.label}</option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Estado</label>
-              <select value={cStatus} onChange={(e) => setCStatus(e.target.value as 'active' | 'inactive')} className={`${inputCls} bg-white`}>
-                <option value="active">Activo</option>
-                <option value="inactive">Inactivo</option>
-              </select>
-            </div>
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">
-              {cCountry === 'NI' ? 'RUC * (14 caracteres)' : 'RUC / Identificación fiscal * (formato libre)'}
-            </label>
-            <input
-              required
-              placeholder={cCountry === 'NI' ? 'J0310000123456' : 'Ej. 155612345-2-2016 DV 12'}
-              value={cRuc}
-              maxLength={cCountry === 'NI' ? 14 : 40}
-              onChange={(e) => setCRuc(formatRucInput(e.target.value, cCountry))}
-              className={`${inputCls} font-mono tracking-wide`}
-            />
-            {cCountry === 'NI' && (
-              <p className={`text-xs mt-1 ${cRuc.length === 14 ? 'text-emerald-600' : 'text-slate-400'}`}>
-                {cRuc.length}/14 caracteres
-              </p>
-            )}
-          </div>
-          {clientMatches.length > 0 && (
-            <div className="p-3 text-xs bg-amber-50 border border-amber-200 rounded-lg space-y-1">
-              <p className="font-semibold text-amber-800 flex items-center gap-1.5">
-                <AlertTriangle className="w-3.5 h-3.5" /> Posibles clientes similares
-              </p>
-              {clientMatches.map((m) => (
-                <p key={m.id} className="text-amber-900">
-                  {m.legal_name} · {m.ruc}
-                </p>
-              ))}
-            </div>
-          )}
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">Notas</label>
-            <textarea rows={2} value={cNotes} onChange={(e) => setCNotes(e.target.value)} className={inputCls} />
-          </div>
-          <label className="flex items-center gap-2 text-sm text-slate-700 pt-1">
-            <input type="checkbox" checked={cIvaExempt} onChange={(e) => setCIvaExempt(e.target.checked)} />
-            Cliente exonerado de IVA (IVA 0 %)
-          </label>
-          <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={() => setClientModal(false)} className="px-4 py-2 text-sm bg-slate-100 rounded-lg">
-              Cancelar
-            </button>
-            <button
-              type="submit"
-              disabled={savingClient}
-              className="px-4 py-2 text-sm font-medium bg-mcqc-petrol text-white rounded-lg hover:bg-mcqc-dark disabled:opacity-60"
-            >
-              {savingClient ? 'Guardando...' : 'Guardar'}
-            </button>
-          </div>
-        </form>
-      </Modal>
+      <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+        <div>
+          <h1 className="text-2xl font-bold text-mcqc-dark">
+            Empresas Clientes
+          </h1>
 
-      <Modal open={contactModal} onClose={() => setContactModal(false)} title={editingContact ? 'Editar Contacto' : 'Nuevo Contacto'}>
-        <form onSubmit={saveContact} className="space-y-3">
-          {contactErr && (
-            <div className="p-3 text-sm bg-rose-50 text-rose-700 border border-rose-200 rounded-lg">{contactErr}</div>
-          )}
-          <div className="grid grid-cols-2 gap-2">
-            <input required placeholder="Nombre *" value={kFirst} onChange={(e) => setKFirst(e.target.value)} className={inputCls} />
-            <input required placeholder="Apellido *" value={kLast} onChange={(e) => setKLast(e.target.value)} className={inputCls} />
+          <p className="text-sm text-slate-500">
+            Clientes, contactos compartidos y direcciones.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => openClientForm()}
+          className="inline-flex items-center gap-1.5 self-start rounded-lg bg-mcqc-petrol px-4 py-2 text-sm font-medium text-white hover:bg-mcqc-dark"
+        >
+          <Plus className="h-4 w-4" />
+          Nuevo cliente
+        </button>
+      </div>
+
+      <div className="relative rounded-xl border border-slate-200 bg-white">
+        <Search className="absolute left-3.5 top-3.5 h-4 w-4 text-slate-400" />
+
+        <input
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+          placeholder="Buscar por razón social, nombre comercial, país o RUC..."
+          className="w-full rounded-xl py-2.5 pl-10 pr-4 text-sm focus:outline-none"
+        />
+      </div>
+
+      <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white">
+        {filteredClients.map((client) => (
+          <div
+            key={client.id}
+            onClick={() => loadClientDetail(client)}
+            className="flex cursor-pointer items-center justify-between gap-3 p-4 transition-colors hover:bg-slate-50"
+          >
+            <div className="min-w-0">
+              <p className="truncate font-semibold text-mcqc-dark">
+                {client.legal_name}
+              </p>
+
+              <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+                <span>{client.trade_name || 'Sin nombre comercial'}</span>
+                <span>·</span>
+                <span>{countryLabel(client.country)}</span>
+                <span>·</span>
+                <span className="font-mono">RUC: {client.ruc}</span>
+              </p>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-3">
+              {client.is_iva_exempt && (
+                <span className="text-xs font-medium text-amber-700">
+                  Exonerado IVA
+                </span>
+              )}
+
+              <span
+                className={`text-xs font-medium ${
+                  client.status === 'active'
+                    ? 'text-emerald-700'
+                    : 'text-slate-400'
+                }`}
+              >
+                {client.status === 'active' ? 'Activo' : 'Inactivo'}
+              </span>
+
+              <button
+                type="button"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  openClientForm(client);
+                }}
+                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-200"
+                title="Editar"
+              >
+                <Pencil className="h-4 w-4" />
+              </button>
+            </div>
           </div>
-          <div className="grid grid-cols-2 gap-2">
-            <select value={kDept} onChange={(e) => setKDept(e.target.value)} className={`${inputCls} bg-white`}>
-              {Object.entries(DEPARTMENTS).map(([k, v]) => (
-                <option key={k} value={k}>{v}</option>
+        ))}
+
+        {filteredClients.length === 0 && (
+          <p className="p-8 text-center text-sm text-slate-500">
+            No hay clientes que coincidan.
+          </p>
+        )}
+      </div>
+
+      <Modal
+        open={clientModal}
+        onClose={() => setClientModal(false)}
+        title={editingClient ? 'Editar Cliente' : 'Nuevo Cliente'}
+      >
+        <form onSubmit={saveClient} className="space-y-3">
+          {clientError && (
+            <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">
+              {clientError}
+            </div>
+          )}
+
+          <input
+            required
+            placeholder="Razón social *"
+            value={legalName}
+            onChange={(event) => setLegalName(event.target.value)}
+            className={inputClass}
+          />
+
+          <input
+            placeholder="Nombre comercial"
+            value={tradeName}
+            onChange={(event) => setTradeName(event.target.value)}
+            className={inputClass}
+          />
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <select
+              value={country}
+              onChange={(event) => {
+                const next = event.target.value;
+                setCountry(next);
+
+                if (next === 'NI') {
+                  setRuc((current) => formatRucInput(current, 'NI'));
+                }
+              }}
+              className={`${inputClass} bg-white`}
+            >
+              {COUNTRIES.map((item) => (
+                <option key={item.code} value={item.code}>
+                  {item.label}
+                </option>
               ))}
             </select>
-            <select value={kStatus} onChange={(e) => setKStatus(e.target.value as 'active' | 'inactive')} className={`${inputCls} bg-white`}>
+
+            <select
+              value={clientStatus}
+              onChange={(event) =>
+                setClientStatus(event.target.value as ClientStatus)
+              }
+              className={`${inputClass} bg-white`}
+            >
               <option value="active">Activo</option>
               <option value="inactive">Inactivo</option>
             </select>
           </div>
-          <input type="email" placeholder="Correo electrónico" value={kEmail} onChange={(e) => setKEmail(e.target.value)} className={inputCls} />
-          <div>
-            <input
-              placeholder="WhatsApp (+50588758899)"
-              value={kWhatsapp}
-              onChange={(e) => setKWhatsapp(e.target.value)}
-              onBlur={() => setKWhatsapp(normalizeWhatsapp(kWhatsapp))}
-              className={inputCls}
-            />
-            <p className="text-xs text-slate-400 mt-1">Escribe los 8 dígitos y se agrega +505 automáticamente.</p>
-          </div>
-          {contactMatches.length > 0 && (
-            <div className="p-3 text-xs bg-amber-50 border border-amber-200 rounded-lg space-y-1">
-              <p className="font-semibold text-amber-800 flex items-center gap-1.5">
-                <AlertTriangle className="w-3.5 h-3.5" /> Posibles contactos ya registrados
-              </p>
-              {contactMatches.map((m) => {
-                const owner = clients.find((c) => c.id === m.client_id);
-                return (
-                  <p key={m.id} className="text-amber-900">
-                    {m.full_name}
-                    {owner && ` · ${owner.legal_name}`}
-                    {m.email && ` · ${m.email}`}
-                    {m.whatsapp && ` · ${m.whatsapp}`}
-                  </p>
-                );
-              })}
-            </div>
-          )}
-          <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={kPrimary} onChange={(e) => setKPrimary(e.target.checked)} /> Contacto principal
-          </label>
-          <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={() => setContactModal(false)} className="px-4 py-2 text-sm bg-slate-100 rounded-lg">
-              Cancelar
-            </button>
-            <button
-              type="submit"
-              disabled={savingContact}
-              className="px-4 py-2 text-sm font-medium bg-mcqc-petrol text-white rounded-lg hover:bg-mcqc-dark disabled:opacity-60"
-            >
-              {savingContact ? 'Guardando...' : 'Guardar'}
-            </button>
-          </div>
-        </form>
-      </Modal>
 
-      <Modal open={addressModal} onClose={() => setAddressModal(false)} title={editingAddress ? 'Editar Dirección' : 'Nueva Dirección'}>
-        <form onSubmit={saveAddress} className="space-y-3">
-          {addressErr && (
-            <div className="p-3 text-sm bg-rose-50 text-rose-700 border border-rose-200 rounded-lg">{addressErr}</div>
-          )}
-          <select value={aType} onChange={(e) => setAType(e.target.value as Address['type'])} className={`${inputCls} bg-white`}>
-            {Object.entries(ADDRESS_TYPES).map(([k, v]) => (
-              <option key={k} value={k}>{v}</option>
-            ))}
-          </select>
-          <textarea required rows={2} placeholder="Dirección *" value={aAddress} onChange={(e) => setAAddress(e.target.value)} className={inputCls} />
-          <select value={aGeo} onChange={(e) => setAGeo(e.target.value)} className={`${inputCls} bg-white`}>
-            <option value="">Departamento (opcional)</option>
-            {GEO_DEPARTMENTS.map((d) => (
-              <option key={d} value={d}>{d}</option>
-            ))}
-          </select>
-          <input placeholder="Enlace de Google Maps" value={aMaps} onChange={(e) => setAMaps(e.target.value)} className={inputCls} />
-          <input placeholder="Horario / notas" value={aSchedule} onChange={(e) => setASchedule(e.target.value)} className={inputCls} />
-          <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={aPrimary} onChange={(e) => setAPrimary(e.target.checked)} /> Dirección principal de este tipo
+          <input
+            required
+            placeholder={
+              country === 'NI'
+                ? 'RUC (14 caracteres) *'
+                : 'RUC / Identificación fiscal *'
+            }
+            value={ruc}
+            maxLength={country === 'NI' ? 14 : 40}
+            onChange={(event) =>
+              setRuc(formatRucInput(event.target.value, country))
+            }
+            className={`${inputClass} font-mono`}
+          />
+
+          <textarea
+            rows={2}
+            placeholder="Notas"
+            value={notes}
+            onChange={(event) => setNotes(event.target.value)}
+            className={inputClass}
+          />
+
+          <label className="flex items-center gap-2 text-sm text-slate-700">
+            <input
+              type="checkbox"
+              checked={ivaExempt}
+              onChange={(event) => setIvaExempt(event.target.checked)}
+            />
+            Cliente exonerado de IVA
           </label>
+
           <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={() => setAddressModal(false)} className="px-4 py-2 text-sm bg-slate-100 rounded-lg">
+            <button
+              type="button"
+              onClick={() => setClientModal(false)}
+              className="rounded-lg bg-slate-100 px-4 py-2 text-sm"
+            >
               Cancelar
             </button>
+
             <button
               type="submit"
-              disabled={savingAddress}
-              className="px-4 py-2 text-sm font-medium bg-mcqc-petrol text-white rounded-lg hover:bg-mcqc-dark disabled:opacity-60"
+              disabled={savingClient}
+              className="rounded-lg bg-mcqc-petrol px-4 py-2 text-sm font-medium text-white disabled:opacity-60"
             >
-              {savingAddress ? 'Guardando...' : 'Guardar'}
+              {savingClient ? 'Guardando...' : 'Guardar'}
             </button>
           </div>
         </form>

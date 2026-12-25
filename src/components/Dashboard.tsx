@@ -72,7 +72,7 @@ interface InvoiceRow {
   id: string;
   company: 'MC' | 'QC';
   invoice_date: string;
-  total_usd: number;
+  subtotal_usd: number;
   exchange_rate: number;
   status: string;
 }
@@ -92,14 +92,53 @@ interface DashboardProps {
 
 const ANNUAL_GOAL_USD = 75000;
 
+type BillingPeriod =
+  | 'year'
+  | 'current_month'
+  | 'current_quarter'
+  | 'month'
+  | 'range';
+
+function isInvoiceInPeriod(
+  date: string,
+  period: BillingPeriod,
+  month: string,
+  from: string,
+  to: string
+): boolean {
+  if (period === 'year') {
+    return date.startsWith(String(new Date().getFullYear()));
+  }
+
+  if (period === 'current_month') {
+    return date.slice(0, 7) === new Date().toISOString().slice(0, 7);
+  }
+
+  if (period === 'current_quarter') {
+    const now = new Date();
+    const year = now.getFullYear();
+    const quarterStart = Math.floor(now.getMonth() / 3) * 3 + 1;
+    const start = `${year}-${String(quarterStart).padStart(2, '0')}`;
+    const end = `${year}-${String(quarterStart + 2).padStart(2, '0')}`;
+
+    return date.slice(0, 7) >= start && date.slice(0, 7) <= end;
+  }
+
+  if (period === 'month') {
+    return Boolean(month) && date.startsWith(month);
+  }
+
+  if (period === 'range') {
+    return Boolean(from && to && date >= from && date <= to);
+  }
+
+  return true;
+}
+
 function percent(value: number, goal: number): string {
   if (goal <= 0) return '0%';
 
   return `${Math.round((value / goal) * 100)}%`;
-}
-
-function currentYear(): number {
-  return new Date().getFullYear();
 }
 
 export default function Dashboard({
@@ -121,6 +160,13 @@ export default function Dashboard({
     useState<PaymentSummaryRow[]>([]);
 
   const [loadErr, setLoadErr] = useState(false);
+
+  const [billingPeriod, setBillingPeriod] =
+    useState<BillingPeriod>('year');
+
+  const [billingMonth, setBillingMonth] = useState('');
+  const [billingFrom, setBillingFrom] = useState('');
+  const [billingTo, setBillingTo] = useState('');
 
   useEffect(() => {
     let cancelled = false;
@@ -157,7 +203,7 @@ export default function Dashboard({
         supabase
           .from('invoices')
           .select(
-            'id, company, invoice_date, total_usd, exchange_rate, status'
+            'id, company, invoice_date, subtotal_usd, exchange_rate, status'
           ),
 
         supabase
@@ -206,7 +252,7 @@ export default function Dashboard({
             id: invoice.id,
             company: invoice.company,
             invoice_date: invoice.invoice_date,
-            total_usd: Number(invoice.total_usd || 0),
+            subtotal_usd: Number(invoice.subtotal_usd || 0),
             exchange_rate: Number(
               invoice.exchange_rate || 0
             ),
@@ -236,27 +282,25 @@ export default function Dashboard({
     };
   }, []);
 
-  const year = currentYear();
-
-  const yearlyInvoices = invoices.filter(
+  const billingInvoices = invoices.filter(
     (invoice) =>
       invoice.status === 'emitida' &&
-      invoice.invoice_date.startsWith(String(year))
+      isInvoiceInPeriod(
+        invoice.invoice_date,
+        billingPeriod,
+        billingMonth,
+        billingFrom,
+        billingTo
+      )
   );
 
-  const billingMc = yearlyInvoices
+  const billingMc = billingInvoices
     .filter((invoice) => invoice.company === 'MC')
-    .reduce(
-      (sum, invoice) => sum + invoice.total_usd,
-      0
-    );
+    .reduce((sum, invoice) => sum + invoice.subtotal_usd, 0);
 
-  const billingQc = yearlyInvoices
+  const billingQc = billingInvoices
     .filter((invoice) => invoice.company === 'QC')
-    .reduce(
-      (sum, invoice) => sum + invoice.total_usd,
-      0
-    );
+    .reduce((sum, invoice) => sum + invoice.subtotal_usd, 0);
 
   const billingTotal = billingMc + billingQc;
   const totalBillingGoal = ANNUAL_GOAL_USD * 2;
@@ -349,9 +393,54 @@ export default function Dashboard({
       </div>
 
       <section>
-        <h2 className="mb-3 text-sm font-bold uppercase tracking-wide text-slate-500">
-          Facturación anual · {year}
-        </h2>
+        <div className="mb-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <h2 className="text-sm font-bold uppercase tracking-wide text-slate-500">
+            Facturación sin IVA
+          </h2>
+
+          <div className="flex flex-wrap gap-2">
+            <select
+              value={billingPeriod}
+              onChange={(e) =>
+                setBillingPeriod(e.target.value as BillingPeriod)
+              }
+              className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
+            >
+              <option value="year">Año completo</option>
+              <option value="current_month">Mes actual</option>
+              <option value="current_quarter">Trimestre actual</option>
+              <option value="month">Mes específico</option>
+              <option value="range">Rango personalizado</option>
+            </select>
+
+            {billingPeriod === 'month' && (
+              <input
+                type="month"
+                value={billingMonth}
+                onChange={(e) => setBillingMonth(e.target.value)}
+                className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
+              />
+            )}
+
+            {billingPeriod === 'range' && (
+              <>
+                <input
+                  type="date"
+                  value={billingFrom}
+                  onChange={(e) => setBillingFrom(e.target.value)}
+                  className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
+                />
+
+                <input
+                  type="date"
+                  value={billingTo}
+                  onChange={(e) => setBillingTo(e.target.value)}
+                  className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
+                />
+              </>
+            )}
+          </div>
+        </div>
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           <KpiCard

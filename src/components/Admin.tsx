@@ -4,7 +4,19 @@ import { fmtDateTime, fmtPercent } from '../lib/format';
 import type { AppSettings } from '../lib/settings';
 import type { NormItem, ServiceItem, UserRoleRow, VoidReasonItem } from '../lib/types';
 import Modal from './Modal';
-import { ArrowDown, ArrowUp, Ban, Briefcase, ListChecks, Plus, Power, Settings, ShieldCheck } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowUp,
+  Ban,
+  Briefcase,
+  ListChecks,
+  Plus,
+  Power,
+  Settings,
+  ShieldCheck,
+  Users,
+  Pencil,
+} from 'lucide-react';
 
 interface AdminProps {
   settings: AppSettings;
@@ -13,6 +25,14 @@ interface AdminProps {
   norms: NormItem[];
   voidReasons: VoidReasonItem[];
   onChanged: () => void | Promise<void>;
+}
+
+interface ContactDepartment {
+  id: string;
+  code: string;
+  name: string;
+  active: boolean;
+  sort_order: number;
 }
 
 export default function Admin({ settings, currentUserId, services, norms, voidReasons, onChanged }: AdminProps) {
@@ -52,7 +72,31 @@ export default function Admin({ settings, currentUserId, services, norms, voidRe
   const [nameDrafts, setNameDrafts] = useState<Record<string, string>>({});
   const [userErr, setUserErr] = useState<string | null>(null);
 
+  const [departments, setDepartments] = useState<ContactDepartment[]>([]);
+  const [departmentName, setDepartmentName] = useState('');
+  const [departmentCode, setDepartmentCode] = useState('');
+  const [departmentError, setDepartmentError] = useState<string | null>(null);
+  const [editingDepartmentId, setEditingDepartmentId] = useState<string | null>(
+    null
+  );
+  const [savingDepartment, setSavingDepartment] = useState(false);
+
   const blocked = settings.fromFallback;
+
+  async function loadDepartments() {
+    const { data, error } = await supabase
+      .from('contact_departments')
+      .select('id, code, name, active, sort_order')
+      .order('sort_order')
+      .order('name');
+
+    if (error) {
+      setDepartmentError(error.message);
+      return;
+    }
+
+    setDepartments((data || []) as ContactDepartment[]);
+  }
 
   async function loadUsers() {
     const uRes = await supabase.from('user_roles').select('*').order('created_at', { ascending: false });
@@ -61,7 +105,86 @@ export default function Admin({ settings, currentUserId, services, norms, voidRe
 
   useEffect(() => {
     loadUsers();
+    loadDepartments();
   }, []);
+
+  function clearDepartmentForm() {
+    setDepartmentName('');
+    setDepartmentCode('');
+    setEditingDepartmentId(null);
+    setDepartmentError(null);
+  }
+
+  function editDepartment(department: ContactDepartment) {
+    setEditingDepartmentId(department.id);
+    setDepartmentName(department.name);
+    setDepartmentCode(department.code);
+    setDepartmentError(null);
+  }
+
+  async function saveDepartment(event: FormEvent) {
+    event.preventDefault();
+    setDepartmentError(null);
+
+    const name = departmentName.trim();
+    const code = departmentCode.trim().toLowerCase().replace(/\s+/g, '_');
+
+    if (!name || !code) {
+      setDepartmentError('Escribe el nombre y el código.');
+      return;
+    }
+
+    setSavingDepartment(true);
+
+    const result = editingDepartmentId
+      ? await supabase
+          .from('contact_departments')
+          .update({
+            name,
+            code,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', editingDepartmentId)
+      : await supabase.from('contact_departments').insert({
+          name,
+          code,
+          active: true,
+          sort_order: departments.length * 10 + 10,
+        });
+
+    setSavingDepartment(false);
+
+    if (result.error) {
+      setDepartmentError(
+        result.error.code === '23505'
+          ? 'Ese código ya existe.'
+          : result.error.message
+      );
+      return;
+    }
+
+    clearDepartmentForm();
+    await loadDepartments();
+  }
+
+  async function toggleDepartment(department: ContactDepartment) {
+    setDepartmentError(null);
+
+    const { error } = await supabase
+      .from('contact_departments')
+      .update({
+        active: !department.active,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', department.id);
+
+    if (error) {
+      setDepartmentError(error.message);
+      return;
+    }
+
+    await loadDepartments();
+  }
 
   async function commitParams(rate: number, ivaRate: number) {
     setSavingParams(true);
@@ -288,6 +411,129 @@ export default function Admin({ settings, currentUserId, services, norms, voidRe
           </button>
         </div>
       </form>
+
+      {/* Departamentos de contactos */}
+      <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-5">
+        <div>
+          <h2 className="flex items-center gap-2 text-base font-bold text-mcqc-dark">
+            <Users className="h-4 w-4" />
+            Departamentos de contactos
+          </h2>
+
+          <p className="text-xs text-slate-500">
+            Agrega, edita o desactiva departamentos usados en los contactos.
+          </p>
+        </div>
+
+        {departmentError && (
+          <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">
+            {departmentError}
+          </div>
+        )}
+
+        <form
+          onSubmit={saveDepartment}
+          className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_180px_auto]"
+        >
+          <input
+            required
+            value={departmentName}
+            onChange={(event) => setDepartmentName(event.target.value)}
+            placeholder="Nombre: Calidad"
+            className="rounded-lg border border-slate-200 px-3 py-2 text-sm"
+          />
+
+          <input
+            required
+            value={departmentCode}
+            onChange={(event) => setDepartmentCode(event.target.value)}
+            placeholder="Código: calidad"
+            className="rounded-lg border border-slate-200 px-3 py-2 text-sm"
+          />
+
+          <div className="flex gap-2">
+            <button
+              type="submit"
+              disabled={savingDepartment}
+              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-mcqc-petrol px-3 py-2 text-sm font-medium text-white disabled:opacity-60"
+            >
+              {editingDepartmentId ? (
+                <Pencil className="h-4 w-4" />
+              ) : (
+                <Plus className="h-4 w-4" />
+              )}
+
+              {savingDepartment
+                ? 'Guardando...'
+                : editingDepartmentId
+                  ? 'Actualizar'
+                  : 'Agregar'}
+            </button>
+
+            {editingDepartmentId && (
+              <button
+                type="button"
+                onClick={clearDepartmentForm}
+                className="rounded-lg bg-slate-100 px-3 py-2 text-sm"
+              >
+                Cancelar
+              </button>
+            )}
+          </div>
+        </form>
+
+        <div className="divide-y divide-slate-100 rounded-lg border border-slate-200">
+          {departments.map((department) => (
+            <div
+              key={department.id}
+              className="flex flex-wrap items-center justify-between gap-3 p-3"
+            >
+              <div>
+                <p
+                  className={
+                    department.active
+                      ? 'text-sm font-medium text-slate-800'
+                      : 'text-sm font-medium text-slate-400'
+                  }
+                >
+                  {department.name}
+                </p>
+
+                <p className="font-mono text-xs text-slate-400">
+                  {department.code}
+                  {!department.active && ' · Inactivo'}
+                </p>
+              </div>
+
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => editDepartment(department)}
+                  className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs hover:bg-slate-200"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                  Editar
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => toggleDepartment(department)}
+                  className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs hover:bg-slate-200"
+                >
+                  <Power className="h-3.5 w-3.5" />
+                  {department.active ? 'Desactivar' : 'Activar'}
+                </button>
+              </div>
+            </div>
+          ))}
+
+          {departments.length === 0 && (
+            <p className="p-4 text-center text-sm text-slate-500">
+              No hay departamentos registrados.
+            </p>
+          )}
+        </div>
+      </div>
 
       {/* Catálogo de productos y servicios */}
       <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">

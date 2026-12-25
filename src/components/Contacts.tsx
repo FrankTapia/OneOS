@@ -1,241 +1,794 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { supabase } from '../lib/supabase';
-import { Search, Mail, MessageCircle, Building2, Plus } from 'lucide-react';
+import {
+  Search,
+  Mail,
+  MessageCircle,
+  Building2,
+  Plus,
+  Pencil,
+  Copy,
+} from 'lucide-react';
 import { WA_RE, normalizeWhatsapp } from '../lib/validators';
-import { clearOtherPrimaries, findDuplicateContactMessage } from '../lib/contacts';
 import Modal from './Modal';
+import ClientSearchInput from './ClientSearchInput';
 
-interface ContactRow {
+interface ClientOption {
   id: string;
-  client_id: string;
-  first_name: string;
-  last_name: string;
-  full_name: string;
-  department: string;
-  email: string | null;
-  whatsapp: string | null;
-  is_primary: boolean;
+  legal_name: string;
   status?: string;
 }
 
+interface CompanyLink {
+  id: string;
+  client_id: string;
+  company_name: string;
+  department: string;
+  is_primary: boolean;
+  status: 'active' | 'inactive';
+}
+
+interface ContactCard {
+  id: string;
+  first_name: string;
+  last_name: string;
+  email: string | null;
+  whatsapp: string | null;
+  status: 'active' | 'inactive';
+  links: CompanyLink[];
+}
+
 interface ContactsProps {
-  clients: { id: string; legal_name: string; status?: string }[];
+  clients: ClientOption[];
   departments: Record<string, string>;
   onOpenClient: (clientId: string) => void;
   onSaved?: () => void;
 }
 
-export default function Contacts({ clients, departments, onOpenClient, onSaved }: ContactsProps) {
-  const [contacts, setContacts] = useState<ContactRow[]>([]);
+interface FormState {
+  personId: string;
+  firstName: string;
+  lastName: string;
+  email: string;
+  whatsapp: string;
+  primaryClientId: string;
+  additionalClientIds: string[];
+  department: string;
+  isPrimary: boolean;
+  status: 'active' | 'inactive';
+}
+
+const emptyForm = (): FormState => ({
+  personId: '',
+  firstName: '',
+  lastName: '',
+  email: '',
+  whatsapp: '',
+  primaryClientId: '',
+  additionalClientIds: [],
+  department: 'administracion',
+  isPrimary: false,
+  status: 'active',
+});
+
+function formatWhatsappDisplay(value: string): string {
+  const clean = value.replace(/[^\d+]/g, '');
+  const caMatch = /^(\+50[2-7])(\d{4})(\d{4})$/.exec(clean);
+
+  if (caMatch) {
+    return `${caMatch[1]} ${caMatch[2]} ${caMatch[3]}`;
+  }
+
+  const localMatch = /^(\d{4})(\d{4})$/.exec(clean);
+
+  if (localMatch) {
+    return `${localMatch[1]} ${localMatch[2]}`;
+  }
+
+  return value;
+}
+
+export default function Contacts({
+  clients,
+  departments,
+  onOpenClient,
+  onSaved,
+}: ContactsProps) {
+  const [contacts, setContacts] = useState<ContactCard[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
-  const [dept, setDept] = useState('');
+  const [departmentFilter, setDepartmentFilter] = useState('');
+  const [sortBy, setSortBy] =
+    useState<'last_name' | 'company'>('company');
 
   const [modal, setModal] = useState(false);
+  const [form, setForm] = useState<FormState>(emptyForm());
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [fClient, setFClient] = useState('');
-  const [fFirst, setFFirst] = useState('');
-  const [fLast, setFLast] = useState('');
-  const [fDept, setFDept] = useState('administracion');
-  const [fEmail, setFEmail] = useState('');
-  const [fWhatsapp, setFWhatsapp] = useState('');
-  const [fPrimary, setFPrimary] = useState(false);
+  const [showAdditionalClients, setShowAdditionalClients] =
+    useState(false);
+  const [copiedEmail, setCopiedEmail] = useState<string | null>(null);
+
+  const clientMap = useMemo(
+    () =>
+      new Map(
+        clients.map((client) => [client.id, client.legal_name])
+      ),
+    [clients]
+  );
+
+  const setField = <K extends keyof FormState>(
+    field: K,
+    value: FormState[K]
+  ) => {
+    setForm((current) => ({ ...current, [field]: value }));
+  };
 
   async function loadContacts() {
-    const { data, error } = await supabase
-      .from('client_contacts')
-      .select('id, client_id, first_name, last_name, full_name, department, email, whatsapp, is_primary, status')
-      .order('first_name');
-    if (error) setError(error.message);
-    else setContacts((data || []) as ContactRow[]);
+    setLoading(true);
+    setError(null);
+
+    const { data, error: queryError } = await supabase
+      .from('client_contact_links')
+      .select(`
+        id,
+        person_id,
+        client_id,
+        department,
+        is_primary,
+        status,
+        contact_people (
+          id,
+          first_name,
+          last_name,
+          email,
+          whatsapp,
+          status
+        )
+      `)
+      .order('is_primary', { ascending: false })
+      .order('client_id', { ascending: true });
+
+    if (queryError) {
+      setError(queryError.message);
+      setContacts([]);
+      setLoading(false);
+      return;
+    }
+
+    const people = new Map<string, ContactCard>();
+
+    (data || []).forEach((row: any) => {
+      const person = Array.isArray(row.contact_people)
+        ? row.contact_people[0]
+        : row.contact_people;
+
+      if (!person) return;
+
+      const link: CompanyLink = {
+        id: row.id,
+        client_id: row.client_id,
+        company_name:
+          clientMap.get(row.client_id) ||
+          'Empresa desconocida',
+        department: row.department,
+        is_primary: row.is_primary,
+        status: row.status,
+      };
+
+      const existing = people.get(person.id);
+
+      if (existing) {
+        existing.links.push(link);
+        return;
+      }
+
+      people.set(person.id, {
+        id: person.id,
+        first_name: person.first_name,
+        last_name: person.last_name,
+        email: person.email,
+        whatsapp: person.whatsapp,
+        status: person.status,
+        links: [link],
+      });
+    });
+
+    setContacts(Array.from(people.values()));
     setLoading(false);
   }
 
   useEffect(() => {
     loadContacts();
-  }, []);
+  }, [clientMap]);
 
-  function openForm() {
+  async function copyEmail(email: string) {
+    try {
+      await navigator.clipboard.writeText(email);
+      setCopiedEmail(email);
+
+      window.setTimeout(() => {
+        setCopiedEmail((current) =>
+          current === email ? null : current
+        );
+      }, 1800);
+    } catch {
+      setError('No se pudo copiar el correo.');
+    }
+  }
+
+  function openNewContact() {
+    setForm(emptyForm());
     setFormError(null);
-    setFClient('');
-    setFFirst('');
-    setFLast('');
-    setFDept('administracion');
-    setFEmail('');
-    setFWhatsapp('');
-    setFPrimary(false);
+    setShowAdditionalClients(false);
     setModal(true);
   }
 
-  async function save(e: FormEvent) {
-    e.preventDefault();
-    setFormError(null);
-    const whatsapp = normalizeWhatsapp(fWhatsapp);
-    if (whatsapp && !WA_RE.test(whatsapp)) {
-      return setFormError('WhatsApp inválido. Usa +50588758899 (o solo 8 dígitos).');
-    }
-    const mail = fEmail.trim().toLowerCase();
-    setSaving(true);
-    const dupMsg = await findDuplicateContactMessage({ email: mail, whatsapp });
-    if (dupMsg) {
-      setSaving(false);
-      return setFormError(dupMsg);
-    }
-    if (fPrimary) {
-      const clearErr = await clearOtherPrimaries(fClient);
-      if (clearErr) {
-        setSaving(false);
-        return setFormError(clearErr);
-      }
-    }
-    const { error } = await supabase.from('client_contacts').insert({
-      client_id: fClient,
-      first_name: fFirst.trim(),
-      last_name: fLast.trim(),
-      department: fDept,
-      email: mail || null,
-      whatsapp: whatsapp || null,
-      is_primary: fPrimary,
-      status: 'active',
+  function openEditContact(contact: ContactCard) {
+    const primaryLink =
+      contact.links.find((link) => link.is_primary) ||
+      contact.links[0];
+
+    const additionalClientIds = contact.links
+      .filter((link) => link.client_id !== primaryLink?.client_id)
+      .map((link) => link.client_id);
+
+    setForm({
+      personId: contact.id,
+      firstName: contact.first_name,
+      lastName: contact.last_name,
+      email: contact.email || '',
+      whatsapp: contact.whatsapp || '',
+      primaryClientId: primaryLink?.client_id || '',
+      additionalClientIds,
+      department: primaryLink?.department || 'administracion',
+      isPrimary: Boolean(primaryLink?.is_primary),
+      status: contact.status,
     });
+
+    setFormError(null);
+    setShowAdditionalClients(additionalClientIds.length > 0);
+    setModal(true);
+  }
+
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    setFormError(null);
+
+    if (!form.primaryClientId) {
+      setFormError('Selecciona la empresa principal.');
+      return;
+    }
+
+    const firstName = form.firstName.trim();
+    const lastName = form.lastName.trim();
+    const email = form.email.trim().toLowerCase();
+    const whatsapp = normalizeWhatsapp(form.whatsapp);
+
+    if (!firstName || !lastName) {
+      setFormError('Escribe nombre y apellido.');
+      return;
+    }
+
+    if (whatsapp && !WA_RE.test(whatsapp)) {
+      setFormError('WhatsApp inválido.');
+      return;
+    }
+
+    const clientIds = Array.from(
+      new Set([
+        form.primaryClientId,
+        ...form.additionalClientIds,
+      ])
+    );
+
+    setSaving(true);
+
+    let personId = form.personId;
+
+    if (personId) {
+      const { error: personError } = await supabase
+        .from('contact_people')
+        .update({
+          first_name: firstName,
+          last_name: lastName,
+          email: email || null,
+          whatsapp: whatsapp || null,
+          status: form.status,
+        })
+        .eq('id', personId);
+
+      if (personError) {
+        setSaving(false);
+        setFormError(personError.message);
+        return;
+      }
+
+      const { error: deleteLinksError } = await supabase
+        .from('client_contact_links')
+        .delete()
+        .eq('person_id', personId);
+
+      if (deleteLinksError) {
+        setSaving(false);
+        setFormError(deleteLinksError.message);
+        return;
+      }
+    } else {
+      const { data, error: personError } = await supabase
+        .from('contact_people')
+        .insert({
+          first_name: firstName,
+          last_name: lastName,
+          email: email || null,
+          whatsapp: whatsapp || null,
+          status: 'active',
+        })
+        .select('id')
+        .single();
+
+      if (personError || !data) {
+        setSaving(false);
+        setFormError(
+          personError?.message || 'No se pudo crear el contacto.'
+        );
+        return;
+      }
+
+      personId = data.id;
+    }
+
+    const links = clientIds.map((clientId) => ({
+      person_id: personId,
+      client_id: clientId,
+      department: form.department,
+      is_primary:
+        form.isPrimary && clientId === form.primaryClientId,
+      status: 'active',
+    }));
+
+    const { error: linksError } = await supabase
+      .from('client_contact_links')
+      .insert(links);
+
     setSaving(false);
-    if (error) return setFormError(error.message);
+
+    if (linksError) {
+      setFormError(linksError.message);
+      return;
+    }
+
     setModal(false);
     await loadContacts();
     onSaved?.();
   }
 
-  const clientName = useMemo(() => {
-    const map = new Map<string, string>();
-    clients.forEach((c) => map.set(c.id, c.legal_name));
-    return map;
-  }, [clients]);
+  const filteredContacts = useMemo(() => {
+    const query = search.trim().toLowerCase();
 
-  const filtered = contacts.filter((c) => {
-    if (dept && c.department !== dept) return false;
-    const q = search.trim().toLowerCase();
-    if (!q) return true;
+    const result = contacts.filter((contact) => {
+      const matchesDepartment =
+        !departmentFilter ||
+        contact.links.some(
+          (link) => link.department === departmentFilter
+        );
+
+      if (!matchesDepartment) return false;
+      if (!query) return true;
+
+      const companies = contact.links
+        .map((link) => link.company_name)
+        .join(' ')
+        .toLowerCase();
+
+      return (
+        `${contact.first_name} ${contact.last_name}`
+          .toLowerCase()
+          .includes(query) ||
+        (contact.email || '').toLowerCase().includes(query) ||
+        (contact.whatsapp || '').includes(query) ||
+        companies.includes(query)
+      );
+    });
+
+    return result.sort((first, second) => {
+      if (sortBy === 'company') {
+        return (
+          first.links[0]?.company_name || ''
+        ).localeCompare(
+          second.links[0]?.company_name || '',
+          'es'
+        );
+      }
+
+      return first.last_name.localeCompare(
+        second.last_name,
+        'es'
+      );
+    });
+  }, [
+    contacts,
+    search,
+    departmentFilter,
+    sortBy,
+  ]);
+
+  if (loading) {
     return (
-      c.full_name.toLowerCase().includes(q) ||
-      (c.email || '').toLowerCase().includes(q) ||
-      (c.whatsapp || '').includes(q) ||
-      (clientName.get(c.client_id) || '').toLowerCase().includes(q)
+      <p className="text-sm text-slate-500">
+        Cargando contactos...
+      </p>
     );
-  });
-
-  if (loading) return <p className="text-sm text-slate-500">Cargando contactos...</p>;
+  }
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
         <div>
-          <h1 className="text-2xl font-bold text-mcqc-dark">Contactos</h1>
-          <p className="text-sm text-slate-500">Todos los contactos registrados. Haz clic en el cliente para editar.</p>
+          <h1 className="text-2xl font-bold text-mcqc-dark">
+            Contactos
+          </h1>
+
+          <p className="text-sm text-slate-500">
+            Directorio de personas, datos de contacto y empresas que atienden.
+          </p>
         </div>
+
         <button
           type="button"
-          onClick={openForm}
-          className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-mcqc-petrol text-white rounded-lg hover:bg-mcqc-dark self-start whitespace-nowrap shrink-0"
+          onClick={openNewContact}
+          className="inline-flex items-center gap-1.5 self-start rounded-lg bg-mcqc-petrol px-4 py-2 text-sm font-medium text-white hover:bg-mcqc-dark"
         >
-          <Plus className="w-4 h-4" /> Nuevo Contacto
+          <Plus className="h-4 w-4" />
+          Nuevo contacto
         </button>
       </div>
 
-      {error && <div className="p-3 text-sm bg-rose-50 text-rose-700 border border-rose-200 rounded-lg">{error}</div>}
+      {error && (
+        <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">
+          {error}
+        </div>
+      )}
 
-      <div className="flex flex-col sm:flex-row gap-2">
-        <div className="relative flex-1 bg-white rounded-xl border border-slate-200">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
+      <div className="flex flex-col gap-2 lg:flex-row">
+        <div className="relative flex-1 rounded-xl border border-slate-200 bg-white">
+          <Search className="absolute left-3.5 top-3.5 h-4 w-4 text-slate-400" />
+
           <input
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Buscar por nombre, correo, WhatsApp o cliente..."
-            className="w-full pl-10 pr-4 py-2.5 text-sm rounded-xl focus:outline-none"
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder="Buscar por apellido, nombre, correo, WhatsApp o empresa..."
+            className="w-full rounded-xl py-2.5 pl-10 pr-4 text-sm focus:outline-none"
           />
         </div>
-        <select value={dept} onChange={(e) => setDept(e.target.value)} className="px-3 py-2 text-sm border border-slate-200 rounded-xl bg-white">
+
+        <select
+          value={departmentFilter}
+          onChange={(event) => setDepartmentFilter(event.target.value)}
+          className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
+        >
           <option value="">Todos los departamentos</option>
-          {Object.entries(departments).map(([k, v]) => (
-            <option key={k} value={k}>{v}</option>
+
+          {Object.entries(departments).map(([key, label]) => (
+            <option key={key} value={key}>
+              {label}
+            </option>
           ))}
+        </select>
+
+        <select
+          value={sortBy}
+          onChange={(event) =>
+            setSortBy(
+              event.target.value as 'last_name' | 'company'
+            )
+          }
+          className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
+        >
+          <option value="last_name">Ordenar por apellido</option>
+          <option value="company">Ordenar por empresa</option>
         </select>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {filtered.map((c) => (
-          <div key={c.id} className="bg-white p-4 rounded-xl border border-slate-200 space-y-2">
-            <div>
-              <p className="font-semibold text-mcqc-dark">{c.full_name}</p>
-              <p className="text-xs text-slate-500">
-                {departments[c.department] || c.department}
-                {c.is_primary && <> · <span className="text-teal-700 font-medium">Principal</span></>}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => onOpenClient(c.client_id)}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-mcqc-petrol hover:underline"
+      <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white">
+        {filteredContacts.map((contact) => {
+          const primaryLink =
+            contact.links.find((link) => link.is_primary) ||
+            contact.links.find((link) =>
+              link.company_name.toLowerCase().includes('montelimar')
+            ) ||
+            contact.links[0];
+
+          return (
+            <article
+              key={contact.id}
+              className="px-3 py-3 transition-colors hover:bg-slate-50 sm:px-4"
             >
-              <Building2 className="w-3.5 h-3.5" /> {clientName.get(c.client_id) || 'Cliente'}
-            </button>
-            <div className="text-xs text-slate-600 space-y-1">
-              {c.email && <p className="flex items-center gap-1.5"><Mail className="w-3.5 h-3.5 text-slate-400" /> {c.email}</p>}
-              {c.whatsapp && (
-                <a
-                  href={`https://wa.me/${c.whatsapp.replace(/\D/g, '')}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 text-emerald-700 font-medium hover:underline"
+              <div className="grid grid-cols-1 gap-3 lg:grid-cols-[1.4fr_1fr_auto] lg:items-center">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <h2 className="font-bold text-mcqc-dark">
+                      {contact.first_name} {contact.last_name}
+                    </h2>
+
+                    {contact.email && (
+                      <div className="flex min-w-0 items-center gap-1 text-sm text-slate-600">
+                        <Mail className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+
+                        <span className="truncate">
+                          {contact.email}
+                        </span>
+
+                        <button
+                          type="button"
+                          onClick={() => void copyEmail(contact.email || '')}
+                          className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-mcqc-petrol"
+                          title={
+                            copiedEmail === contact.email
+                              ? 'Correo copiado'
+                              : 'Copiar correo'
+                          }
+                          aria-label="Copiar correo"
+                        >
+                          <Copy className="h-3.5 w-3.5" />
+                        </button>
+
+                        {copiedEmail === contact.email && (
+                          <span className="text-xs text-emerald-600">
+                            Copiado
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+                    {contact.whatsapp && (
+                      <a
+                        href={`https://wa.me/${contact.whatsapp.replace(/\D/g, '')}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 font-medium text-emerald-700 hover:underline"
+                      >
+                        <MessageCircle className="h-4 w-4" />
+                        {formatWhatsappDisplay(contact.whatsapp)}
+                      </a>
+                    )}
+
+                    {primaryLink && (
+                      <span className="text-slate-500">
+                        {departments[primaryLink.department] ||
+                          primaryLink.department}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="min-w-0 space-y-1">
+                  {contact.links.map((link) => (
+                    <button
+                      key={link.id}
+                      type="button"
+                      onClick={() => onOpenClient(link.client_id)}
+                      className="flex w-full min-w-0 items-center gap-1.5 truncate text-left text-sm font-medium text-mcqc-petrol hover:underline"
+                      title={link.company_name}
+                    >
+                      <Building2 className="h-4 w-4 shrink-0" />
+
+                      <span className="truncate">
+                        {link.company_name}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => openEditContact(contact)}
+                  className="self-start rounded-lg p-2 text-slate-500 hover:bg-slate-200 lg:self-center"
+                  title="Editar contacto"
+                  aria-label="Editar contacto"
                 >
-                  <MessageCircle className="w-3.5 h-3.5" /> WhatsApp: {c.whatsapp}
-                </a>
-              )}
-            </div>
-          </div>
-        ))}
-        {filtered.length === 0 && (
-          <p className="text-sm text-slate-500 col-span-full bg-white p-8 rounded-xl border border-slate-200 text-center">
+                  <Pencil className="h-4 w-4" />
+                </button>
+              </div>
+            </article>
+          );
+        })}
+
+        {filteredContacts.length === 0 && (
+          <p className="p-8 text-center text-sm text-slate-500">
             No se encontraron contactos.
           </p>
         )}
       </div>
 
-      <Modal open={modal} onClose={() => setModal(false)} title="Nuevo Contacto">
+      <Modal
+        open={modal}
+        onClose={() => setModal(false)}
+        title={form.personId ? 'Editar contacto' : 'Nuevo contacto'}
+      >
         <form onSubmit={save} className="space-y-3">
           {formError && (
-            <div className="p-3 text-sm bg-rose-50 text-rose-700 border border-rose-200 rounded-lg">{formError}</div>
+            <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">
+              {formError}
+            </div>
           )}
-          <select required value={fClient} onChange={(e) => setFClient(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white">
-            <option value="">Selecciona el cliente *</option>
-            {clients.map((c) => (
-              <option key={c.id} value={c.id}>{c.legal_name}</option>
-            ))}
-          </select>
-          <div className="grid grid-cols-2 gap-2">
-            <input required placeholder="Nombre *" value={fFirst} onChange={(e) => setFFirst(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg" />
-            <input required placeholder="Apellido *" value={fLast} onChange={(e) => setFLast(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg" />
+
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <input
+              required
+              placeholder="Nombre *"
+              value={form.firstName}
+              onChange={(event) =>
+                setField('firstName', event.target.value)
+              }
+              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+            />
+
+            <input
+              required
+              placeholder="Apellido *"
+              value={form.lastName}
+              onChange={(event) =>
+                setField('lastName', event.target.value)
+              }
+              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+            />
           </div>
-          <select value={fDept} onChange={(e) => setFDept(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white">
-            {Object.entries(departments).map(([k, v]) => (
-              <option key={k} value={k}>{v}</option>
-            ))}
-          </select>
-          <input type="email" placeholder="Correo electrónico" value={fEmail} onChange={(e) => setFEmail(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg" />
+
+          <input
+            type="email"
+            placeholder="Correo electrónico"
+            value={form.email}
+            onChange={(event) =>
+              setField('email', event.target.value)
+            }
+            className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+          />
+
           <input
             placeholder="WhatsApp (+50588758899)"
-            value={fWhatsapp}
-            onChange={(e) => setFWhatsapp(e.target.value)}
-            onBlur={() => setFWhatsapp(normalizeWhatsapp(fWhatsapp))}
-            className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+            value={form.whatsapp}
+            onChange={(event) =>
+              setField('whatsapp', event.target.value)
+            }
+            onBlur={() =>
+              setField(
+                'whatsapp',
+                normalizeWhatsapp(form.whatsapp)
+              )
+            }
+            className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
           />
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-700">
+              Empresa principal *
+            </label>
+
+            <ClientSearchInput
+              clients={clients}
+              value={form.primaryClientId}
+              onChange={(clientId) =>
+                setForm((current) => ({
+                  ...current,
+                  primaryClientId: clientId,
+                  additionalClientIds:
+                    current.additionalClientIds.filter(
+                      (id) => id !== clientId
+                    ),
+                }))
+              }
+              placeholder="Buscar empresa principal..."
+              required
+            />
+          </div>
+
+          <button
+            type="button"
+            onClick={() =>
+              setShowAdditionalClients((current) => !current)
+            }
+            className="text-left text-sm font-medium text-mcqc-petrol hover:underline"
+          >
+            {showAdditionalClients
+              ? 'Ocultar vinculación adicional'
+              : '¿Vincular con otra empresa?'}
+          </button>
+
+          {showAdditionalClients && (
+            <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
+              <p className="text-xs text-slate-500">
+                Opcional. Selecciona las empresas adicionales que también
+                atiende esta persona.
+              </p>
+
+              <div className="max-h-40 space-y-2 overflow-y-auto">
+                {clients
+                  .filter(
+                    (client) =>
+                      client.id !== form.primaryClientId
+                  )
+                  .map((client) => {
+                    const selected =
+                      form.additionalClientIds.includes(
+                        client.id
+                      );
+
+                    return (
+                      <label
+                        key={client.id}
+                        className="flex cursor-pointer items-center gap-2 rounded-lg bg-white p-2 text-sm hover:bg-slate-100"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={selected}
+                          onChange={(event) =>
+                            setForm((current) => ({
+                              ...current,
+                              additionalClientIds:
+                                event.target.checked
+                                  ? [
+                                      ...current.additionalClientIds,
+                                      client.id,
+                                    ]
+                                  : current.additionalClientIds.filter(
+                                      (id) =>
+                                        id !== client.id
+                                    ),
+                            }))
+                          }
+                        />
+
+                        <span>{client.legal_name}</span>
+                      </label>
+                    );
+                  })}
+              </div>
+            </div>
+          )}
+
+          <select
+            value={form.department}
+            onChange={(event) =>
+              setField('department', event.target.value)
+            }
+            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
+          >
+            {Object.entries(departments).map(([key, label]) => (
+              <option key={key} value={key}>
+                {label}
+              </option>
+            ))}
+          </select>
+
           <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={fPrimary} onChange={(e) => setFPrimary(e.target.checked)} /> Contacto principal
+            <input
+              type="checkbox"
+              checked={form.isPrimary}
+              onChange={(event) =>
+                setField('isPrimary', event.target.checked)
+              }
+            />
+            Contacto principal para la empresa principal
           </label>
+
           <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={() => setModal(false)} className="px-4 py-2 text-sm bg-slate-100 rounded-lg">Cancelar</button>
-            <button type="submit" disabled={saving} className="px-4 py-2 text-sm font-medium bg-mcqc-petrol text-white rounded-lg disabled:opacity-60">
+            <button
+              type="button"
+              onClick={() => setModal(false)}
+              className="rounded-lg bg-slate-100 px-4 py-2 text-sm"
+            >
+              Cancelar
+            </button>
+
+            <button
+              type="submit"
+              disabled={saving}
+              className="rounded-lg bg-mcqc-petrol px-4 py-2 text-sm font-medium text-white disabled:opacity-60"
+            >
               {saving ? 'Guardando...' : 'Guardar'}
             </button>
           </div>
