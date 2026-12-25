@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { supabase } from '../lib/supabase';
 import {
+  clearOtherPrimaries,
+  findDuplicateContactMessage,
+} from '../lib/contacts';
+import {
   Search,
   Mail,
   MessageCircle,
@@ -271,19 +275,36 @@ export default function Contacts({
       return;
     }
 
-    if (whatsapp && !WA_RE.test(whatsapp)) {
-      setFormError('WhatsApp inválido.');
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      setFormError('El correo no es válido.');
       return;
     }
 
-    const clientIds = Array.from(
+    if (whatsapp && !WA_RE.test(whatsapp)) {
+      setFormError('WhatsApp inválido (+50588758899).');
+      return;
+    }
+
+    setSaving(true);
+
+    const dupMsg = await findDuplicateContactMessage({
+      email: email || null,
+      whatsapp: whatsapp || null,
+      excludeId: form.personId || null,
+    });
+
+    if (dupMsg) {
+      setSaving(false);
+      setFormError(dupMsg);
+      return;
+    }
+
+    const desiredClientIds = Array.from(
       new Set([
         form.primaryClientId,
         ...form.additionalClientIds,
       ])
     );
-
-    setSaving(true);
 
     let personId = form.personId;
 
@@ -305,15 +326,98 @@ export default function Contacts({
         return;
       }
 
-      const { error: deleteLinksError } = await supabase
+      const { data: existingLinks, error: existingError } = await supabase
         .from('client_contact_links')
-        .delete()
+        .select('client_id')
         .eq('person_id', personId);
 
-      if (deleteLinksError) {
+      if (existingError) {
         setSaving(false);
-        setFormError(deleteLinksError.message);
+        setFormError(existingError.message);
         return;
+      }
+
+      const existingIds = new Set(
+        (existingLinks || []).map((row) => row.client_id)
+      );
+
+      const removedIds = Array.from(existingIds).filter(
+        (clientId) => !desiredClientIds.includes(clientId)
+      );
+
+      if (removedIds.length > 0) {
+        const { error: deleteLinksError } = await supabase
+          .from('client_contact_links')
+          .delete()
+          .eq('person_id', personId)
+          .in('client_id', removedIds);
+
+        if (deleteLinksError) {
+          setSaving(false);
+          setFormError(
+            deleteLinksError.code === '23503'
+              ? 'No puedes desvincular este contacto de una empresa porque ya tiene ofertas asociadas en ella.'
+              : deleteLinksError.message
+          );
+          return;
+        }
+      }
+
+      if (form.isPrimary) {
+        const clearError = await clearOtherPrimaries(
+          form.primaryClientId,
+          personId
+        );
+
+        if (clearError) {
+          setSaving(false);
+          setFormError(clearError);
+          return;
+        }
+      }
+
+      const { error: primaryLinkError } = await supabase
+        .from('client_contact_links')
+        .upsert(
+          {
+            person_id: personId,
+            client_id: form.primaryClientId,
+            department: form.department,
+            is_primary: form.isPrimary,
+            status: 'active',
+          },
+          { onConflict: 'person_id,client_id' }
+        );
+
+      if (primaryLinkError) {
+        setSaving(false);
+        setFormError(primaryLinkError.message);
+        return;
+      }
+
+      const newAdditionalIds = desiredClientIds.filter(
+        (clientId) =>
+          clientId !== form.primaryClientId && !existingIds.has(clientId)
+      );
+
+      if (newAdditionalIds.length > 0) {
+        const { error: addLinksError } = await supabase
+          .from('client_contact_links')
+          .insert(
+            newAdditionalIds.map((clientId) => ({
+              person_id: personId,
+              client_id: clientId,
+              department: form.department,
+              is_primary: false,
+              status: 'active',
+            }))
+          );
+
+        if (addLinksError) {
+          setSaving(false);
+          setFormError(addLinksError.message);
+          return;
+        }
       }
     } else {
       const { data, error: personError } = await supabase
@@ -337,28 +441,46 @@ export default function Contacts({
       }
 
       personId = data.id;
+
+      if (form.isPrimary) {
+        const clearError = await clearOtherPrimaries(
+          form.primaryClientId,
+          personId
+        );
+
+        if (clearError) {
+          setSaving(false);
+          setFormError(clearError);
+          return;
+        }
+      }
+
+      const links = desiredClientIds.map((clientId) => ({
+        person_id: personId,
+        client_id: clientId,
+        department: form.department,
+        is_primary:
+          form.isPrimary && clientId === form.primaryClientId,
+        status: 'active',
+      }));
+
+      const { error: linksError } = await supabase
+        .from('client_contact_links')
+        .insert(links);
+
+      if (linksError) {
+        await supabase
+          .from('contact_people')
+          .delete()
+          .eq('id', personId);
+
+        setSaving(false);
+        setFormError(linksError.message);
+        return;
+      }
     }
-
-    const links = clientIds.map((clientId) => ({
-      person_id: personId,
-      client_id: clientId,
-      department: form.department,
-      is_primary:
-        form.isPrimary && clientId === form.primaryClientId,
-      status: 'active',
-    }));
-
-    const { error: linksError } = await supabase
-      .from('client_contact_links')
-      .insert(links);
 
     setSaving(false);
-
-    if (linksError) {
-      setFormError(linksError.message);
-      return;
-    }
-
     setModal(false);
     await loadContacts();
     onSaved?.();
@@ -511,6 +633,12 @@ export default function Contacts({
                     <h2 className="font-bold text-mcqc-dark">
                       {contact.first_name} {contact.last_name}
                     </h2>
+
+                    {contact.status === 'inactive' && (
+                      <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-500">
+                        Inactivo
+                      </span>
+                    )}
 
                     {contact.email && (
                       <div className="flex min-w-0 items-center gap-1 text-sm text-slate-600">
@@ -763,6 +891,22 @@ export default function Contacts({
               </option>
             ))}
           </select>
+
+          {form.personId && (
+            <select
+              value={form.status}
+              onChange={(event) =>
+                setField(
+                  'status',
+                  event.target.value as 'active' | 'inactive'
+                )
+              }
+              className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
+            >
+              <option value="active">Activo</option>
+              <option value="inactive">Inactivo</option>
+            </select>
+          )}
 
           <label className="flex items-center gap-2 text-sm">
             <input
