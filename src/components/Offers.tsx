@@ -340,7 +340,6 @@ export default function Offers({
           )
         `)
         .eq('client_id', form.client_id)
-        .eq('status', 'active')
         .order('is_primary', { ascending: false });
 
       if (cancelled) return;
@@ -370,20 +369,12 @@ export default function Offers({
         .filter(Boolean) as ContactOption[];
 
       setClientContacts(list);
-
-      const principal = list.find(
-        (contact) =>
-          contact.is_primary && contact.status === 'active'
+      const principal = list.find((c) => c.is_primary && c.status === 'active');
+      setForm((f) =>
+        f.contact_id && list.some((c) => c.id === f.contact_id)
+          ? f
+          : { ...f, contact_id: principal?.id || '' }
       );
-
-      setForm((current) => ({
-        ...current,
-        contact_id:
-          current.contact_id &&
-          list.some((contact) => contact.id === current.contact_id)
-            ? current.contact_id
-            : principal?.id || '',
-      }));
     })();
     return () => {
       cancelled = true;
