@@ -1,4 +1,3 @@
-// Tipos de dominio compartidos en OS (MCQC)
 export type Company = 'QC' | 'MC';
 
 export interface Client {
@@ -13,17 +12,37 @@ export interface Client {
   created_at?: string;
 }
 
-export interface Contact {
+export interface ContactPerson {
   id: string;
-  client_id: string;
   first_name: string;
   last_name: string;
-  full_name: string;
-  department: string;
   email: string | null;
   whatsapp: string | null;
+  status: 'active' | 'inactive';
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface ClientContactLink {
+  id: string;
+  person_id: string;
+  client_id: string;
+  department: string;
   is_primary: boolean;
   status: 'active' | 'inactive';
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface Contact extends ContactPerson {
+  client_id: string;
+  department: string;
+  is_primary: boolean;
+}
+
+export interface SharedContact extends ContactPerson {
+  links: ClientContactLink[];
+  clients: Client[];
 }
 
 export interface Address {
@@ -102,6 +121,7 @@ export const GEO_DEPARTMENTS = [
   'RACCN',
   'RACCS',
 ];
+
 export type PaymentReceiptStatus = 'vigente' | 'anulado';
 
 export type PaymentStatus =
