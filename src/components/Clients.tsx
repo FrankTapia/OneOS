@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { supabase } from '../lib/supabase';
 import {
+  clearOtherPrimaries,
+  findDuplicateContactMessage,
+} from '../lib/contacts';
+import {
   COUNTRIES,
   countryLabel,
   formatRucInput,
@@ -11,9 +15,7 @@ import {
 import { ADDRESS_TYPES, GEO_DEPARTMENTS } from '../lib/types';
 import Modal from './Modal';
 import {
-  AlertTriangle,
   ArrowLeft,
-  Building2,
   Globe,
   Mail,
   MapPin,
@@ -65,12 +67,13 @@ interface Address {
 interface ClientsProps {
   clients: Client[];
   selectedClient: Client | null;
+  departments?: Record<string, string>;
   onSelectClient: (client: Client | null) => void;
   onClientsChanged: () => Promise<void>;
   onContactCountChanged: () => Promise<void>;
 }
 
-const DEPARTMENTS: Record<string, string> = {
+const DEFAULT_DEPARTMENTS: Record<string, string> = {
   contabilidad: 'Contabilidad',
   RRHH: 'RRHH',
   tesoreria: 'Tesorería',
@@ -85,6 +88,7 @@ const inputClass =
 export default function Clients({
   clients,
   selectedClient,
+  departments,
   onSelectClient,
   onClientsChanged,
   onContactCountChanged,
@@ -119,6 +123,7 @@ export default function Clients({
   const [contactEmail, setContactEmail] = useState('');
   const [contactWhatsapp, setContactWhatsapp] = useState('');
   const [contactPrimary, setContactPrimary] = useState(false);
+  const [contactStatus, setContactStatus] = useState<ContactStatus>('active');
 
   const [addressModal, setAddressModal] = useState(false);
   const [addressError, setAddressError] = useState<string | null>(null);
@@ -131,6 +136,11 @@ export default function Clients({
   const [mapsUrl, setMapsUrl] = useState('');
   const [scheduleNotes, setScheduleNotes] = useState('');
   const [addressPrimary, setAddressPrimary] = useState(false);
+
+  const activeDepartments =
+    departments && Object.keys(departments).length > 0
+      ? departments
+      : DEFAULT_DEPARTMENTS;
 
   const filteredClients = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -146,10 +156,9 @@ export default function Clients({
     );
   }, [clients, search]);
 
-  async function loadClientDetail(client: Client) {
+  async function loadClientDetail(clientId: string) {
     setLoadingDetail(true);
     setPageError(null);
-    onSelectClient(client);
 
     const [contactsResult, addressesResult] = await Promise.all([
       supabase
@@ -168,13 +177,13 @@ export default function Clients({
             status
           )
         `)
-        .eq('client_id', client.id)
+        .eq('client_id', clientId)
         .order('is_primary', { ascending: false }),
 
       supabase
         .from('client_addresses')
         .select('*')
-        .eq('client_id', client.id)
+        .eq('client_id', clientId)
         .order('is_primary', { ascending: false })
         .order('created_at'),
     ]);
@@ -184,8 +193,16 @@ export default function Clients({
     } else {
       const mapped = (contactsResult.data || [])
         .map((row: any) => {
-          const person = row.contact_people;
+          const person = Array.isArray(row.contact_people)
+            ? row.contact_people[0]
+            : row.contact_people;
+
           if (!person) return null;
+
+          const effectiveStatus: ContactStatus =
+            person.status === 'active' && row.status === 'active'
+              ? 'active'
+              : 'inactive';
 
           return {
             person_id: row.person_id,
@@ -197,7 +214,7 @@ export default function Clients({
             email: person.email,
             whatsapp: person.whatsapp,
             is_primary: row.is_primary,
-            status: row.status,
+            status: effectiveStatus,
           };
         })
         .filter(Boolean) as SharedContact[];
@@ -213,6 +230,15 @@ export default function Clients({
 
     setLoadingDetail(false);
   }
+
+  useEffect(() => {
+    if (selectedClient) {
+      void loadClientDetail(selectedClient.id);
+    } else {
+      setContacts([]);
+      setAddresses([]);
+    }
+  }, [selectedClient?.id]);
 
   function openClientForm(client?: Client) {
     setEditingClient(client || null);
@@ -263,7 +289,11 @@ export default function Clients({
     setSavingClient(false);
 
     if (result.error) {
-      setClientError(result.error.message);
+      setClientError(
+        result.error.code === '23505'
+          ? 'Ese RUC / identificación fiscal ya está registrado en otro cliente.'
+          : result.error.message
+      );
       return;
     }
 
@@ -286,6 +316,7 @@ export default function Clients({
       setContactEmail(contact.email || '');
       setContactWhatsapp(contact.whatsapp || '');
       setContactPrimary(contact.is_primary);
+      setContactStatus(contact.status);
     } else {
       setContactPersonId('');
       setContactFirstName('');
@@ -294,6 +325,7 @@ export default function Clients({
       setContactEmail('');
       setContactWhatsapp('');
       setContactPrimary(false);
+      setContactStatus('active');
     }
 
     setContactModal(true);
@@ -316,12 +348,29 @@ export default function Clients({
       return;
     }
 
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      setContactError('El correo no es válido.');
+      return;
+    }
+
     if (whatsapp && !WA_RE.test(whatsapp)) {
-      setContactError('WhatsApp inválido.');
+      setContactError('WhatsApp inválido (+50588758899).');
       return;
     }
 
     setSavingContact(true);
+
+    const dupMsg = await findDuplicateContactMessage({
+      email: email || null,
+      whatsapp: whatsapp || null,
+      excludeId: contactPersonId || null,
+    });
+
+    if (dupMsg) {
+      setSavingContact(false);
+      setContactError(dupMsg);
+      return;
+    }
 
     let personId = contactPersonId;
 
@@ -364,16 +413,14 @@ export default function Clients({
     }
 
     if (contactPrimary) {
-      const { error } = await supabase
-        .from('client_contact_links')
-        .update({ is_primary: false })
-        .eq('client_id', selectedClient.id)
-        .eq('is_primary', true)
-        .neq('person_id', personId);
+      const clearError = await clearOtherPrimaries(
+        selectedClient.id,
+        personId
+      );
 
-      if (error) {
+      if (clearError) {
         setSavingContact(false);
-        setContactError(error.message);
+        setContactError(clearError);
         return;
       }
     }
@@ -386,7 +433,7 @@ export default function Clients({
           client_id: selectedClient.id,
           department: contactDepartment,
           is_primary: contactPrimary,
-          status: 'active',
+          status: contactStatus,
         },
         { onConflict: 'person_id,client_id' }
       );
@@ -399,7 +446,7 @@ export default function Clients({
     }
 
     setContactModal(false);
-    await loadClientDetail(selectedClient);
+    await loadClientDetail(selectedClient.id);
     await onContactCountChanged();
   }
 
@@ -473,11 +520,8 @@ export default function Clients({
     }
 
     setAddressModal(false);
-    await loadClientDetail(selectedClient);
+    await loadClientDetail(selectedClient.id);
   }
-
-  const inputClass =
-    'w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-mcqc-petrol focus:outline-none';
 
   if (selectedClient) {
     return (
@@ -570,12 +614,20 @@ export default function Clients({
               >
                 <div className="flex items-start justify-between gap-2">
                   <div>
-                    <p className="font-semibold text-mcqc-dark">
-                      {contact.full_name}
-                    </p>
+                    <div className="flex items-center gap-2">
+                      <p className="font-semibold text-mcqc-dark">
+                        {contact.full_name}
+                      </p>
+
+                      {contact.status === 'inactive' && (
+                        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-500">
+                          Inactivo
+                        </span>
+                      )}
+                    </div>
 
                     <p className="text-xs text-slate-500">
-                      {DEPARTMENTS[contact.department] ||
+                      {activeDepartments[contact.department] ||
                         contact.department}
 
                       {contact.is_primary && (
@@ -759,7 +811,7 @@ export default function Clients({
               }
               className={`${inputClass} bg-white`}
             >
-              {Object.entries(DEPARTMENTS).map(([key, label]) => (
+              {Object.entries(activeDepartments).map(([key, label]) => (
                 <option key={key} value={key}>
                   {label}
                 </option>
@@ -785,6 +837,19 @@ export default function Clients({
               }
               className={inputClass}
             />
+
+            {contactPersonId && (
+              <select
+                value={contactStatus}
+                onChange={(event) =>
+                  setContactStatus(event.target.value as ContactStatus)
+                }
+                className={`${inputClass} bg-white`}
+              >
+                <option value="active">Activo en esta empresa</option>
+                <option value="inactive">Inactivo en esta empresa</option>
+              </select>
+            )}
 
             <label className="flex items-center gap-2 text-sm">
               <input
@@ -958,7 +1023,7 @@ export default function Clients({
         {filteredClients.map((client) => (
           <div
             key={client.id}
-            onClick={() => loadClientDetail(client)}
+            onClick={() => onSelectClient(client)}
             className="flex cursor-pointer items-center justify-between gap-3 p-4 transition-colors hover:bg-slate-50"
           >
             <div className="min-w-0">
