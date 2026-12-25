@@ -24,10 +24,6 @@ import {
   validateRuc,
 } from '../lib/validators';
 import type { AppSettings, OfferOwner } from '../lib/settings';
-import {
-  clearOtherPrimaries,
-  findDuplicateContactMessage,
-} from '../lib/contacts';
 import type { Company, NormItem, ServiceItem } from '../lib/types';
 import ClientSearchInput from './ClientSearchInput';
 import ServiceNormField from './ServiceNormField';
@@ -742,62 +738,98 @@ export default function Offers({
 
   async function saveNewContact() {
     setMiniError(null);
+
     const first = nkFirst.trim();
     const last = nkLast.trim();
-    const mail = nkEmail.trim();
+    const mail = nkEmail.trim().toLowerCase();
     const wa = normalizeWhatsapp(nkWhatsapp);
-    if (!first || !last) return setMiniError('Escribe nombre y apellido.');
-    if (mail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mail))
+
+    if (!form.client_id) {
+      return setMiniError('Selecciona primero el cliente.');
+    }
+
+    if (!first || !last) {
+      return setMiniError('Escribe nombre y apellido.');
+    }
+
+    if (mail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mail)) {
       return setMiniError('El correo no es válido.');
-    if (wa && !WA_RE.test(wa))
+    }
+
+    if (wa && !WA_RE.test(wa)) {
       return setMiniError('WhatsApp inválido (+50588758899).');
+    }
 
     setMiniSaving(true);
-    const dupMsg = await findDuplicateContactMessage({
-      email: mail,
-      whatsapp: wa,
-    });
-    if (dupMsg) {
-      setMiniSaving(false);
-      return setMiniError(dupMsg);
-    }
 
-    const makePrimary = clientContacts.length === 0;
-    if (makePrimary) {
-      const clearErr = await clearOtherPrimaries(form.client_id);
-      if (clearErr) {
-        setMiniSaving(false);
-        return setMiniError(clearErr);
-      }
-    }
-
-    const { data, error } = await supabase
-      .from('client_contacts')
+    const { data: person, error: personError } = await supabase
+      .from('contact_people')
       .insert({
-        client_id: form.client_id,
         first_name: first,
         last_name: last,
-        department: nkDept,
-        email: mail.toLowerCase() || null,
+        email: mail || null,
         whatsapp: wa || null,
-        is_primary: makePrimary,
         status: 'active',
       })
-      .select('id, full_name, department, is_primary, status')
+      .select('id, first_name, last_name, email, whatsapp, status')
       .single();
-    setMiniSaving(false);
-    if (error || !data)
-      return setMiniError(error?.message || 'No se pudo crear el contacto.');
 
-    setClientContacts((list) => [...list, data as ContactOption]);
-    setContactName((m) => new Map(m).set(data.id, data.full_name));
-    setField('contact_id', data.id);
+    if (personError || !person) {
+      setMiniSaving(false);
+      return setMiniError(
+        personError?.message || 'No se pudo crear el contacto.'
+      );
+    }
+
+    const { error: linkError } = await supabase
+      .from('client_contact_links')
+      .insert({
+        person_id: person.id,
+        client_id: form.client_id,
+        department: nkDept,
+        is_primary: clientContacts.length === 0,
+        status: 'active',
+      });
+
+    if (linkError) {
+      await supabase
+        .from('contact_people')
+        .delete()
+        .eq('id', person.id);
+
+      setMiniSaving(false);
+      return setMiniError(linkError.message);
+    }
+
+    const newContact: ContactOption = {
+      id: person.id,
+      full_name: `${person.first_name} ${person.last_name}`.trim(),
+      department: nkDept,
+      is_primary: clientContacts.length === 0,
+      status: person.status,
+    };
+
+    setClientContacts((current) => [
+      ...current,
+      newContact,
+    ]);
+
+    setContactName((current) => {
+      const next = new Map(current);
+      next.set(newContact.id, newContact.full_name);
+      return next;
+    });
+
+    setField('contact_id', person.id);
+
     onDataChanged();
+
     setContactPanel(false);
     setNkFirst('');
     setNkLast('');
     setNkEmail('');
     setNkWhatsapp('');
+    setMiniSaving(false);
   }
 
   const filtered = useMemo(() => {
