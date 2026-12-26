@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { supabase } from '../lib/supabase';
-import { nio, todayISO } from '../lib/format';
+import { fmtDate, nio, todayISO } from '../lib/format';
 import DateInput from './DateInput';
+import ClientSearchInput from './ClientSearchInput';
 import type { Company } from '../lib/types';
 
 type Currency = 'NIO' | 'USD';
@@ -19,7 +20,7 @@ type CheckIssuerBank =
   | 'BCN'
   | 'N/D';
 
-interface PaymentInvoice {
+export interface PaymentInvoice {
   id: string;
   company: Company;
   invoice_number: string;
@@ -30,6 +31,32 @@ interface PaymentInvoice {
   balance_due: number;
 }
 
+interface ClientOption {
+  id: string;
+  legal_name: string;
+  trade_name: string | null;
+  country?: string;
+  ruc: string;
+}
+
+interface CandidateInvoice {
+  id: string;
+  invoice_number: string;
+  invoice_date: string;
+  invoice_total: number;
+  subtotal_nio: number;
+  available_balance: number;
+}
+
+interface InvoiceAllocationItem {
+  invoice_id: string;
+  invoice_number: string;
+  invoice_total: number;
+  subtotal_nio: number;
+  available_balance: number;
+  applied_amount: string;
+}
+
 interface Municipality {
   id: string;
   department: string;
@@ -37,8 +64,19 @@ interface Municipality {
   normalized_name: string;
 }
 
+export interface ExistingReceiptAllocation {
+  invoice_id: string;
+  invoice_number: string;
+  applied_amount_nio: number;
+  invoice_total: number;
+  subtotal_nio: number;
+  balance_due: number;
+}
+
 export interface ExistingReceipt {
   id: string;
+  company?: Company;
+  client_id?: string | null;
   receipt_number: string;
   receipt_date: string;
   amount_received: number;
@@ -52,6 +90,7 @@ export interface ExistingReceipt {
   municipal_retention_date: string;
   municipal_received_date: string;
   municipal_municipality: string;
+  municipal_invoice_id?: string;
   income_tax_withholding: number;
   income_tax_withholding_currency: Currency;
   income_tax_status: RetentionStatus;
@@ -59,6 +98,7 @@ export interface ExistingReceipt {
   income_tax_document_code: string;
   income_tax_retention_date: string;
   income_tax_received_date: string;
+  income_tax_invoice_id?: string;
   payment_method: PaymentMethod | '';
   transfer_bank: TransferBank | '';
   transfer_currency: Currency;
@@ -69,11 +109,13 @@ export interface ExistingReceipt {
   adjustment_nio: number;
   reference: string;
   notes: string;
+  allocations?: ExistingReceiptAllocation[];
 }
 
 interface PaymentReceiptFormProps {
   open: boolean;
-  invoice: PaymentInvoice | null;
+  invoice?: PaymentInvoice | null;
+  defaultCompany?: Company;
   exchangeRate: number;
   existingReceipt?: ExistingReceipt | null;
   onClose: () => void;
@@ -95,6 +137,7 @@ interface FormState {
   municipal_retention_date: string;
   municipal_received_date: string;
   municipal_municipality: string;
+  municipal_invoice_id: string;
 
   income_tax_withholding: string;
   income_tax_withholding_currency: Currency;
@@ -103,6 +146,7 @@ interface FormState {
   income_tax_document_code: string;
   income_tax_retention_date: string;
   income_tax_received_date: string;
+  income_tax_invoice_id: string;
 
   payment_method: PaymentMethod | '';
 
@@ -147,6 +191,7 @@ const emptyForm = (invoiceNumber = ''): FormState => ({
   municipal_retention_date: '',
   municipal_received_date: '',
   municipal_municipality: '',
+  municipal_invoice_id: '',
 
   income_tax_withholding: '',
   income_tax_withholding_currency: 'NIO',
@@ -155,6 +200,7 @@ const emptyForm = (invoiceNumber = ''): FormState => ({
   income_tax_document_code: '',
   income_tax_retention_date: '',
   income_tax_received_date: '',
+  income_tax_invoice_id: '',
 
   payment_method: '',
 
@@ -220,7 +266,8 @@ function currencyLabel(currency: Currency): string {
 
 export default function PaymentReceiptForm({
   open,
-  invoice,
+  invoice = null,
+  defaultCompany = 'MC',
   exchangeRate,
   existingReceipt = null,
   onClose,
@@ -228,6 +275,13 @@ export default function PaymentReceiptForm({
 }: PaymentReceiptFormProps) {
   const [form, setForm] = useState<FormState>(emptyForm());
   const [receiptNumber, setReceiptNumber] = useState('');
+  const [company, setCompany] = useState<Company>(defaultCompany);
+  const [selectedClientId, setSelectedClientId] = useState('');
+  const [clients, setClients] = useState<ClientOption[]>([]);
+  const [candidateInvoices, setCandidateInvoices] = useState<CandidateInvoice[]>([]);
+  const [loadingInvoices, setLoadingInvoices] = useState(false);
+  const [allocations, setAllocations] = useState<InvoiceAllocationItem[]>([]);
+
   const [municipalities, setMunicipalities] = useState<Municipality[]>([]);
   const [municipalitySearch, setMunicipalitySearch] = useState('');
   const [loadingNumber, setLoadingNumber] = useState(false);
@@ -235,10 +289,47 @@ export default function PaymentReceiptForm({
   const [saving, setSaving] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  const isStandaloneOrMulti = !invoice || Boolean(existingReceipt);
+
   useEffect(() => {
-    if (!open || !invoice) return;
+    if (!open) return;
+
+    const initialCompany =
+      existingReceipt?.company || invoice?.company || defaultCompany;
+    const initialClientId =
+      existingReceipt?.client_id ?? invoice?.client_id ?? '';
+
+    setCompany(initialCompany);
+    setSelectedClientId(initialClientId || '');
 
     if (existingReceipt) {
+      const existingAllocs: InvoiceAllocationItem[] =
+        existingReceipt.allocations && existingReceipt.allocations.length > 0
+          ? existingReceipt.allocations.map((a) => ({
+              invoice_id: a.invoice_id,
+              invoice_number: a.invoice_number,
+              invoice_total: a.invoice_total,
+              subtotal_nio: a.subtotal_nio,
+              available_balance: roundCents(a.balance_due + a.applied_amount_nio),
+              applied_amount: a.applied_amount_nio.toFixed(2),
+            }))
+          : invoice
+            ? [
+                {
+                  invoice_id: invoice.id,
+                  invoice_number: invoice.invoice_number,
+                  invoice_total: invoice.invoice_total,
+                  subtotal_nio: invoice.subtotal_nio,
+                  available_balance: roundCents(
+                    invoice.balance_due + existingReceipt.total_applied
+                  ),
+                  applied_amount: existingReceipt.total_applied.toFixed(2),
+                },
+              ]
+            : [];
+
+      setAllocations(existingAllocs);
+
       setForm({
         receipt_date: existingReceipt.receipt_date,
 
@@ -248,11 +339,16 @@ export default function PaymentReceiptForm({
         apply_income_tax_withholding:
           existingReceipt.income_tax_withholding > 0,
 
-        amount_received: existingReceipt.amount_received.toFixed(2),
+        amount_received:
+          existingReceipt.amount_received > 0
+            ? existingReceipt.amount_received.toFixed(2)
+            : '',
         payment_currency: existingReceipt.payment_currency,
 
         municipal_withholding:
-          existingReceipt.municipal_withholding.toFixed(2),
+          existingReceipt.municipal_withholding > 0
+            ? existingReceipt.municipal_withholding.toFixed(2)
+            : '',
 
         municipal_withholding_currency:
           existingReceipt.municipal_withholding_currency,
@@ -273,8 +369,15 @@ export default function PaymentReceiptForm({
         municipal_municipality:
           existingReceipt.municipal_municipality,
 
+        municipal_invoice_id:
+          existingReceipt.municipal_invoice_id ||
+          existingAllocs[0]?.invoice_id ||
+          '',
+
         income_tax_withholding:
-          existingReceipt.income_tax_withholding.toFixed(2),
+          existingReceipt.income_tax_withholding > 0
+            ? existingReceipt.income_tax_withholding.toFixed(2)
+            : '',
 
         income_tax_withholding_currency:
           existingReceipt.income_tax_withholding_currency,
@@ -293,6 +396,11 @@ export default function PaymentReceiptForm({
         income_tax_received_date:
           existingReceipt.income_tax_received_date,
 
+        income_tax_invoice_id:
+          existingReceipt.income_tax_invoice_id ||
+          existingAllocs[0]?.invoice_id ||
+          '',
+
         payment_method: existingReceipt.payment_method,
 
         transfer_bank: existingReceipt.transfer_bank,
@@ -307,15 +415,32 @@ export default function PaymentReceiptForm({
           existingReceipt.check_deposit_currency,
 
         apply_adjustment: existingReceipt.adjustment_nio > 0,
-        adjustment_nio: existingReceipt.adjustment_nio.toFixed(2),
+        adjustment_nio:
+          existingReceipt.adjustment_nio > 0
+            ? existingReceipt.adjustment_nio.toFixed(2)
+            : '',
 
         reference: existingReceipt.reference,
         notes: existingReceipt.notes,
       });
 
       setReceiptNumber(existingReceipt.receipt_number);
-    } else {
+    } else if (invoice) {
+      setAllocations([
+        {
+          invoice_id: invoice.id,
+          invoice_number: invoice.invoice_number,
+          invoice_total: invoice.invoice_total,
+          subtotal_nio: invoice.subtotal_nio,
+          available_balance: invoice.balance_due,
+          applied_amount: '',
+        },
+      ]);
       setForm(emptyForm(invoice.invoice_number));
+      setReceiptNumber('');
+    } else {
+      setAllocations([]);
+      setForm(emptyForm());
       setReceiptNumber('');
     }
 
@@ -323,11 +448,110 @@ export default function PaymentReceiptForm({
     setErrorMessage(null);
 
     void loadMunicipalities();
+    void loadClients();
 
     if (!existingReceipt) {
       void loadReceiptNumber();
     }
-  }, [open, invoice?.id, existingReceipt?.id]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, invoice?.id, existingReceipt?.id, defaultCompany]);
+
+  useEffect(() => {
+    if (!open || !selectedClientId) {
+      setCandidateInvoices([]);
+      return;
+    }
+
+    let cancelled = false;
+
+    async function loadClientInvoices() {
+      setLoadingInvoices(true);
+
+      const { data: summaryData, error: summaryError } = await supabase
+        .from('invoice_payment_summary')
+        .select('invoice_id, invoice_number, invoice_date, invoice_total, balance_due, payment_status')
+        .eq('company', company)
+        .eq('client_id', selectedClientId)
+        .neq('payment_status', 'anulada')
+        .order('invoice_date', { ascending: false });
+
+      if (cancelled) return;
+
+      if (summaryError) {
+        setLoadingInvoices(false);
+        setErrorMessage(`No se pudieron cargar las facturas del cliente: ${summaryError.message}`);
+        return;
+      }
+
+      const ids = (summaryData || []).map((r: any) => r.invoice_id);
+      let subtotalMap = new Map<string, number>();
+
+      if (ids.length > 0) {
+        const { data: invData } = await supabase
+          .from('invoices')
+          .select('id, subtotal_nio')
+          .in('id', ids);
+
+        subtotalMap = new Map(
+          (invData || []).map((r: any) => [r.id, Number(r.subtotal_nio || 0)])
+        );
+      }
+
+      if (cancelled) return;
+
+      const existingMap = new Map(
+        (existingReceipt?.allocations || []).map((a) => [
+          a.invoice_id,
+          a.applied_amount_nio,
+        ])
+      );
+
+      if (
+        existingMap.size === 0 &&
+        existingReceipt &&
+        invoice &&
+        existingReceipt.total_applied > 0
+      ) {
+        existingMap.set(invoice.id, existingReceipt.total_applied);
+      }
+
+      const list: CandidateInvoice[] = (summaryData || [])
+        .map((row: any) => {
+          const prevApplied = existingMap.get(row.invoice_id) || 0;
+          const available = roundCents(Number(row.balance_due || 0) + prevApplied);
+
+          return {
+            id: row.invoice_id,
+            invoice_number: String(row.invoice_number),
+            invoice_date: row.invoice_date,
+            invoice_total: Number(row.invoice_total || 0),
+            subtotal_nio: subtotalMap.get(row.invoice_id) || 0,
+            available_balance: available,
+          };
+        })
+        .filter((inv) => inv.available_balance > 0 || existingMap.has(inv.id));
+
+      setCandidateInvoices(list);
+      setLoadingInvoices(false);
+    }
+
+    void loadClientInvoices();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, company, selectedClientId, existingReceipt, invoice]);
+
+  async function loadClients() {
+    const { data, error } = await supabase
+      .from('clients')
+      .select('id, legal_name, trade_name, country, ruc')
+      .order('legal_name');
+
+    if (!error) {
+      setClients((data || []) as ClientOption[]);
+    }
+  }
 
   async function loadReceiptNumber() {
     setLoadingNumber(true);
@@ -387,6 +611,58 @@ export default function PaymentReceiptForm({
     }));
   }
 
+  function toggleInvoiceSelection(inv: CandidateInvoice) {
+    setAllocations((current) => {
+      const exists = current.some((a) => a.invoice_id === inv.id);
+      let next: InvoiceAllocationItem[];
+
+      if (exists) {
+        next = current.filter((a) => a.invoice_id !== inv.id);
+      } else {
+        next = [
+          ...current,
+          {
+            invoice_id: inv.id,
+            invoice_number: inv.invoice_number,
+            invoice_total: inv.invoice_total,
+            subtotal_nio: inv.subtotal_nio,
+            available_balance: inv.available_balance,
+            applied_amount: '',
+          },
+        ];
+      }
+
+      const invoiceNums = next.map((a) => `#${a.invoice_number}`).join(', ');
+      setForm((f) => ({
+        ...f,
+        municipal_invoice_id: next.some((a) => a.invoice_id === f.municipal_invoice_id)
+          ? f.municipal_invoice_id
+          : next[0]?.invoice_id || '',
+        income_tax_invoice_id: next.some((a) => a.invoice_id === f.income_tax_invoice_id)
+          ? f.income_tax_invoice_id
+          : next[0]?.invoice_id || '',
+        reference:
+          !existingReceipt && next.length > 0
+            ? next.length === 1
+              ? `Pago de factura ${invoiceNums}`
+              : `Pago de facturas ${invoiceNums}`
+            : f.reference,
+      }));
+
+      return next;
+    });
+  }
+
+  function updateAllocationAmount(invoiceId: string, raw: string) {
+    const clean = raw.replace(',', '.');
+    if (!isValidAmountInput(clean)) return;
+    setAllocations((current) =>
+      current.map((a) =>
+        a.invoice_id === invoiceId ? { ...a, applied_amount: clean } : a
+      )
+    );
+  }
+
   const amountReceived = moneyValue(form.amount_received);
 
   const municipalWithholding = form.apply_municipal_withholding
@@ -401,13 +677,32 @@ export default function PaymentReceiptForm({
     ? moneyValue(form.adjustment_nio)
     : 0;
 
-  const automaticMunicipalWithholding = invoice
-    ? roundCents(invoice.subtotal_nio * 0.01)
-    : 0;
+  const totalSelectedSubtotal = useMemo(
+    () =>
+      roundCents(
+        allocations.reduce((sum, item) => sum + item.subtotal_nio, 0)
+      ),
+    [allocations]
+  );
 
-  const automaticIncomeTaxWithholding = invoice
-    ? roundCents(invoice.subtotal_nio * 0.02)
-    : 0;
+  const totalSelectedInvoiceAmount = useMemo(
+    () =>
+      roundCents(
+        allocations.reduce((sum, item) => sum + item.invoice_total, 0)
+      ),
+    [allocations]
+  );
+
+  const totalAvailableBalance = useMemo(
+    () =>
+      roundCents(
+        allocations.reduce((sum, item) => sum + item.available_balance, 0)
+      ),
+    [allocations]
+  );
+
+  const automaticMunicipalWithholding = roundCents(totalSelectedSubtotal * 0.01);
+  const automaticIncomeTaxWithholding = roundCents(totalSelectedSubtotal * 0.02);
 
   const amountReceivedNio = toNio(
     amountReceived,
@@ -435,18 +730,13 @@ export default function PaymentReceiptForm({
     [amountReceivedNio, municipalWithholdingNio, incomeTaxWithholdingNio]
   );
 
-  const availableBalanceForEdit = invoice
-    ? roundCents(
-        invoice.balance_due + (existingReceipt?.total_applied || 0)
-      )
-    : 0;
-
-  const remainingBeforeAdjustment = invoice
-    ? roundCents(availableBalanceForEdit - totalWithoutAdjustment)
-    : 0;
+  const remainingBeforeAdjustment =
+    allocations.length > 0
+      ? roundCents(totalAvailableBalance - totalWithoutAdjustment)
+      : 0;
 
   const adjustmentEligible =
-    Boolean(invoice) &&
+    allocations.length > 0 &&
     totalWithoutAdjustment > 0 &&
     remainingBeforeAdjustment > 0 &&
     remainingBeforeAdjustment <= MAX_ADJUSTMENT_NIO;
@@ -460,9 +750,10 @@ export default function PaymentReceiptForm({
     [totalWithoutAdjustment, adjustmentNio]
   );
 
-  const balanceAfterPayment = invoice
-    ? Math.max(roundCents(invoice.balance_due - totalApplied), 0)
-    : 0;
+  const balanceAfterPayment =
+    allocations.length > 0
+      ? Math.max(roundCents(totalAvailableBalance - totalApplied), 0)
+      : 0;
 
   useEffect(() => {
     if (!adjustmentEligible) {
@@ -493,6 +784,40 @@ export default function PaymentReceiptForm({
     });
   }, [adjustmentEligible, suggestedAdjustment]);
 
+  // Si hay exactamente 1 factura seleccionada, sincronizar su monto aplicado automáticamente
+  useEffect(() => {
+    if (allocations.length !== 1) return;
+    const formatted = totalApplied > 0 ? totalApplied.toFixed(2) : '';
+    setAllocations((current) => {
+      if (current.length !== 1 || current[0].applied_amount === formatted) {
+        return current;
+      }
+      return [{ ...current[0], applied_amount: formatted }];
+    });
+  }, [allocations.length, totalApplied]);
+
+  function distributeAutomatically() {
+    let remaining = totalApplied;
+    setAllocations((current) =>
+      current.map((item) => {
+        const assign = Math.min(roundCents(remaining), item.available_balance);
+        remaining = Math.max(roundCents(remaining - assign), 0);
+        return {
+          ...item,
+          applied_amount: assign > 0 ? assign.toFixed(2) : '0.00',
+        };
+      })
+    );
+  }
+
+  const totalDistributed = useMemo(
+    () =>
+      roundCents(
+        allocations.reduce((sum, item) => sum + moneyValue(item.applied_amount), 0)
+      ),
+    [allocations]
+  );
+
   const filteredMunicipalities = useMemo(() => {
     const query = normalizeText(municipalitySearch);
 
@@ -509,6 +834,10 @@ export default function PaymentReceiptForm({
 
   function validateRetentionData(): string | null {
     if (form.apply_municipal_withholding && municipalWithholding > 0) {
+      if (allocations.length === 0) {
+        return 'Para registrar una retención municipal primero vincula al menos una factura.';
+      }
+
       if (!form.municipal_municipality.trim()) {
         return 'Selecciona el municipio de la retención municipal.';
       }
@@ -529,6 +858,10 @@ export default function PaymentReceiptForm({
     }
 
     if (form.apply_income_tax_withholding && incomeTaxWithholding > 0) {
+      if (allocations.length === 0) {
+        return 'Para registrar una retención IR primero vincula al menos una factura.';
+      }
+
       if (
         form.income_tax_status === 'recibida' &&
         !form.income_tax_document_code.trim()
@@ -573,9 +906,9 @@ export default function PaymentReceiptForm({
     return null;
   }
 
-  function validateBankData(): string | null {
+  function validateBankData(requireMethod: boolean): string | null {
     if (!form.payment_method) {
-      return 'Selecciona la forma de pago.';
+      return requireMethod ? 'Selecciona la forma de pago.' : null;
     }
 
     if (form.payment_method === 'transferencia') {
@@ -609,16 +942,6 @@ export default function PaymentReceiptForm({
     event.preventDefault();
     setErrorMessage(null);
 
-    if (!invoice) {
-      setErrorMessage('No se seleccionó una factura.');
-      return;
-    }
-
-    if (!invoice.client_id) {
-      setErrorMessage('Esta factura no tiene un cliente asociado.');
-      return;
-    }
-
     const cleanReceiptNumber = receiptNumber.trim();
 
     if (!cleanReceiptNumber) {
@@ -636,51 +959,88 @@ export default function PaymentReceiptForm({
       return;
     }
 
-    if (totalApplied <= 0) {
-      setErrorMessage(
-        'Ingresa un monto recibido, una retención o un ajuste válido.'
-      );
-      return;
+    const hasLinkedInvoices = allocations.length > 0;
+
+    if (hasLinkedInvoices) {
+      if (!selectedClientId) {
+        setErrorMessage('Selecciona el cliente.');
+        return;
+      }
+
+      if (totalApplied <= 0) {
+        setErrorMessage(
+          'Ingresa un monto recibido, una retención o un ajuste válido.'
+        );
+        return;
+      }
+
+      if (totalWithoutAdjustment > totalAvailableBalance) {
+        setErrorMessage(
+          `El total aplicado antes del ajuste (${nio(
+            totalWithoutAdjustment
+          )}) no puede superar el saldo disponible (${nio(
+            totalAvailableBalance
+          )}).`
+        );
+        return;
+      }
+
+      const adjustmentError = validateAdjustment();
+      if (adjustmentError) {
+        setErrorMessage(adjustmentError);
+        return;
+      }
+
+      if (totalApplied > totalAvailableBalance) {
+        setErrorMessage(
+          `El total aplicado (${nio(
+            totalApplied
+          )}) no puede superar el saldo disponible (${nio(
+            totalAvailableBalance
+          )}).`
+        );
+        return;
+      }
+
+      if (allocations.length > 1) {
+        for (const item of allocations) {
+          const val = moneyValue(item.applied_amount);
+          if (val <= 0) {
+            setErrorMessage(
+              `Indica el monto aplicado a la factura #${item.invoice_number} (o desmárcala).`
+            );
+            return;
+          }
+          if (val > item.available_balance) {
+            setErrorMessage(
+              `El monto aplicado a la factura #${item.invoice_number} (${nio(
+                val
+              )}) supera su saldo disponible (${nio(item.available_balance)}).`
+            );
+            return;
+          }
+        }
+
+        if (Math.abs(totalDistributed - totalApplied) > 0.01) {
+          setErrorMessage(
+            `La suma aplicada por factura (${nio(
+              totalDistributed
+            )}) debe coincidir con el total del recibo (${nio(
+              totalApplied
+            )}). Usa "Distribuir automático" o ajusta los montos.`
+          );
+          return;
+        }
+      }
     }
 
-    if (totalWithoutAdjustment > availableBalanceForEdit) {
-      setErrorMessage(
-        `El total aplicado antes del ajuste (${nio(
-          totalWithoutAdjustment
-        )}) no puede superar el saldo disponible (${nio(
-          availableBalanceForEdit
-        )}).`
-      );
-      return;
-    }
-
-    const adjustmentError = validateAdjustment();
-
-    if (adjustmentError) {
-      setErrorMessage(adjustmentError);
-      return;
-    }
-
-    if (totalApplied > availableBalanceForEdit) {
-      setErrorMessage(
-        `El total aplicado (${nio(
-          totalApplied
-        )}) no puede superar el saldo disponible (${nio(
-          availableBalanceForEdit
-        )}).`
-      );
-      return;
-    }
-
-    const bankError = validateBankData();
-
+    const bankError = validateBankData(hasLinkedInvoices || totalApplied > 0);
     if (bankError) {
       setErrorMessage(bankError);
       return;
     }
 
     const retentionError = validateRetentionData();
-
     if (retentionError) {
       setErrorMessage(retentionError);
       return;
@@ -688,11 +1048,17 @@ export default function PaymentReceiptForm({
 
     setSaving(true);
 
+    // Con 1 sola factura se guarda invoice_id para que el trigger sync_receipt_allocation la sincronice;
+    // con 0 o con 2+ facturas se guarda NULL para que el trigger no asigne todo a una sola factura.
+    const singleInvoiceId =
+      allocations.length === 1 ? allocations[0].invoice_id : null;
+    const fallbackRetentionInvoiceId = allocations[0]?.invoice_id || null;
+
     const receiptPayload = {
-      company: invoice.company,
+      company,
       receipt_number: cleanReceiptNumber,
-      invoice_id: invoice.id,
-      client_id: invoice.client_id,
+      invoice_id: singleInvoiceId,
+      client_id: selectedClientId || null,
       receipt_date: form.receipt_date,
 
       payment_currency: form.payment_currency,
@@ -711,7 +1077,7 @@ export default function PaymentReceiptForm({
 
       adjustment_nio: adjustmentNio,
 
-      payment_method: form.payment_method,
+      payment_method: form.payment_method || null,
 
       transfer_bank:
         form.payment_method === 'transferencia'
@@ -765,18 +1131,77 @@ export default function PaymentReceiptForm({
       setSaving(false);
       setErrorMessage(
         receiptError?.code === '23505'
-          ? 'Ese número de recibo ya existe.'
+          ? `Ese número de recibo ya existe en ${company}.`
           : receiptError?.message || 'No se pudo guardar el recibo.'
       );
       return;
     }
 
+    // Sincronizar payment_receipt_allocations:
+    // - Si es edición y pasó a 0 o 2+ facturas, limpiar asignaciones previas antes de insertar las nuevas.
+    // - Si pasó de 2+ facturas a 1 factura, limpiar las demás facturas distintas de singleInvoiceId.
+    if (existingReceipt) {
+      if (allocations.length === 1 && singleInvoiceId) {
+        const { error: cleanOtherError } = await supabase
+          .from('payment_receipt_allocations')
+          .delete()
+          .eq('receipt_id', existingReceipt.id)
+          .neq('invoice_id', singleInvoiceId);
+
+        if (cleanOtherError) {
+          setSaving(false);
+          setErrorMessage(
+            `El recibo se actualizó, pero no se pudieron limpiar las facturas anteriores: ${cleanOtherError.message}`
+          );
+          return;
+        }
+      } else {
+        const { error: deleteAllocError } = await supabase
+          .from('payment_receipt_allocations')
+          .delete()
+          .eq('receipt_id', existingReceipt.id);
+
+        if (deleteAllocError) {
+          setSaving(false);
+          setErrorMessage(
+            `El recibo se actualizó, pero no se pudieron actualizar sus facturas: ${deleteAllocError.message}`
+          );
+          return;
+        }
+      }
+    }
+
+    if (allocations.length > 1) {
+      const allocRows = allocations.map((item) => ({
+        receipt_id: receipt.id,
+        invoice_id: item.invoice_id,
+        applied_amount_nio: moneyValue(item.applied_amount),
+      }));
+
+      const { error: allocError } = await supabase
+        .from('payment_receipt_allocations')
+        .insert(allocRows);
+
+      if (allocError) {
+        setSaving(false);
+        setErrorMessage(
+          `El recibo se guardó, pero falló la vinculación de facturas: ${allocError.message}`
+        );
+        return;
+      }
+    }
+
     const retentionRows = [];
 
-    if (form.apply_municipal_withholding && municipalWithholding > 0) {
+    if (
+      form.apply_municipal_withholding &&
+      municipalWithholding > 0 &&
+      selectedClientId &&
+      fallbackRetentionInvoiceId
+    ) {
       retentionRows.push({
-        invoice_id: invoice.id,
-        client_id: invoice.client_id,
+        invoice_id: form.municipal_invoice_id || fallbackRetentionInvoiceId,
+        client_id: selectedClientId,
         receipt_id: receipt.id,
         retention_type: 'municipal',
         amount: municipalWithholding,
@@ -801,10 +1226,15 @@ export default function PaymentReceiptForm({
       });
     }
 
-    if (form.apply_income_tax_withholding && incomeTaxWithholding > 0) {
+    if (
+      form.apply_income_tax_withholding &&
+      incomeTaxWithholding > 0 &&
+      selectedClientId &&
+      fallbackRetentionInvoiceId
+    ) {
       retentionRows.push({
-        invoice_id: invoice.id,
-        client_id: invoice.client_id,
+        invoice_id: form.income_tax_invoice_id || fallbackRetentionInvoiceId,
+        client_id: selectedClientId,
         receipt_id: receipt.id,
         retention_type: 'ir',
         amount: incomeTaxWithholding,
@@ -863,11 +1293,9 @@ export default function PaymentReceiptForm({
     onClose();
   }
 
-  const ivaNio = invoice
-    ? roundCents(invoice.invoice_total - invoice.subtotal_nio)
-    : 0;
-
-  if (!invoice) return null;
+  const totalIvaNio = roundCents(
+    totalSelectedInvoiceAmount - totalSelectedSubtotal
+  );
 
   const inputClass =
     'w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-mcqc-petrol';
@@ -875,68 +1303,223 @@ export default function PaymentReceiptForm({
   const selectClass =
     'w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-mcqc-petrol';
 
+  const selectedClientName =
+    clients.find((c) => c.id === selectedClientId)?.legal_name ||
+    invoice?.legal_name ||
+    '';
+
   return (
     <form onSubmit={save} className="space-y-4 overflow-y-auto">
-      <div className="grid grid-cols-1 gap-3 rounded-lg bg-slate-50 p-4 sm:grid-cols-3">
-        <div>
-          <div className="text-xs text-slate-500">Empresa</div>
-          <div className="font-semibold text-slate-800">{invoice.company}</div>
-        </div>
-
-        <div>
-          <div className="text-xs text-slate-500">Factura</div>
-          <div className="font-semibold text-slate-800">
-            {invoice.invoice_number}
+      {/* Cabecera: Número, Fecha, Empresa y Cliente */}
+      <div className="space-y-3 rounded-lg bg-slate-50 p-4">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div>
+            <span className="block text-xs text-slate-500">Empresa *</span>
+            {invoice && !existingReceipt ? (
+              <div className="mt-1 font-semibold text-slate-800">{company}</div>
+            ) : (
+              <div className="mt-1 inline-flex gap-1 rounded-lg bg-slate-200/70 p-0.5">
+                {(['MC', 'QC'] as Company[]).map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => {
+                      if (c !== company) {
+                        setCompany(c);
+                        setAllocations([]);
+                      }
+                    }}
+                    className={`rounded-md px-3 py-1 text-xs font-semibold transition-colors ${
+                      company === c
+                        ? 'bg-mcqc-dark text-white'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {c}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
+
+          <label className="block">
+            <span className="text-xs text-slate-500">Número de recibo *</span>
+            <input
+              className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-sm font-semibold text-mcqc-dark outline-none focus:border-mcqc-petrol"
+              value={receiptNumber}
+              onChange={(event) =>
+                setReceiptNumber(event.target.value.replace(/\D/g, ''))
+              }
+              placeholder={loadingNumber ? 'Generando...' : '1'}
+              inputMode="numeric"
+              required
+            />
+          </label>
+
+          <label className="block">
+            <span className="text-xs text-slate-500">Fecha del recibo *</span>
+            <DateInput
+              required
+              value={form.receipt_date}
+              onChange={(val) => setField('receipt_date', val)}
+              className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm outline-none focus:border-mcqc-petrol"
+            />
+          </label>
         </div>
 
-        <div>
-          <div className="text-xs text-slate-500">Cliente</div>
-          <div className="font-semibold text-slate-800">
-            {invoice.legal_name || 'Sin razón social'}
+        {isStandaloneOrMulti ? (
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <span className="text-xs font-medium text-slate-600">
+                Cliente (opcional si lo vincularás después)
+              </span>
+              {selectedClientId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedClientId('');
+                    setAllocations([]);
+                  }}
+                  className="text-xs text-rose-600 hover:underline"
+                >
+                  Quitar cliente
+                </button>
+              )}
+            </div>
+            <ClientSearchInput
+              clients={clients}
+              value={selectedClientId}
+              onChange={(id) => {
+                setSelectedClientId(id);
+                setAllocations([]);
+              }}
+              placeholder="Buscar cliente por nombre o RUC..."
+            />
           </div>
-        </div>
-
-        <div>
-          <div className="text-xs text-slate-500">Subtotal</div>
-          <div className="font-semibold text-slate-800">
-            {nio(invoice.subtotal_nio)}
+        ) : (
+          <div className="text-xs text-slate-600">
+            Cliente: <strong className="text-slate-800">{selectedClientName}</strong>
           </div>
-        </div>
+        )}
 
-        <div>
-          <div className="text-xs text-slate-500">IVA</div>
-          <div className="font-semibold text-slate-800">{nio(ivaNio)}</div>
-        </div>
+        {/* Selección de 1 o más facturas */}
+        {selectedClientId && (
+          <div className="rounded-lg border border-slate-200 bg-white p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-700">
+                Facturas a aplicar ({allocations.length} seleccionada
+                {allocations.length === 1 ? '' : 's'})
+              </span>
+              {allocations.length > 1 && totalApplied > 0 && (
+                <button
+                  type="button"
+                  onClick={distributeAutomatically}
+                  className="text-xs font-medium text-mcqc-petrol hover:underline"
+                >
+                  Distribuir automático ({nio(totalApplied)})
+                </button>
+              )}
+            </div>
 
-        <div>
-          <div className="text-xs text-slate-500">Total factura</div>
-          <div className="font-semibold text-slate-800">
-            {nio(invoice.invoice_total)}
+            {loadingInvoices ? (
+              <p className="text-xs text-slate-400">Cargando facturas pendientes...</p>
+            ) : candidateInvoices.length === 0 ? (
+              <p className="text-xs text-slate-400">
+                Este cliente no tiene facturas pendientes en {company}.
+              </p>
+            ) : (
+              <div className="max-h-48 overflow-y-auto divide-y divide-slate-100">
+                {candidateInvoices.map((inv) => {
+                  const selected = allocations.find((a) => a.invoice_id === inv.id);
+                  return (
+                    <div
+                      key={inv.id}
+                      className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs"
+                    >
+                      <label className="flex items-center gap-2 cursor-pointer min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(selected)}
+                          onChange={() => toggleInvoiceSelection(inv)}
+                          className="h-4 w-4 shrink-0"
+                        />
+                        <span className="font-mono font-semibold text-mcqc-dark">
+                          #{inv.invoice_number}
+                        </span>
+                        <span className="text-slate-400 font-mono">
+                          {fmtDate(inv.invoice_date)}
+                        </span>
+                        <span className="text-slate-500 font-mono">
+                          · Saldo: <strong className="text-rose-700">{nio(inv.available_balance)}</strong>
+                        </span>
+                      </label>
+
+                      {selected && allocations.length > 1 && (
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-slate-400">Aplicar C$</span>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            value={selected.applied_amount}
+                            onChange={(e) =>
+                              updateAllocationAmount(inv.id, e.target.value)
+                            }
+                            placeholder="0.00"
+                            className="w-28 rounded-md border border-slate-200 px-2 py-1 text-right font-mono text-xs outline-none focus:border-mcqc-petrol"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {allocations.length > 1 && (
+              <div className="flex items-center justify-between border-t border-slate-100 pt-2 text-xs font-mono">
+                <span className="text-slate-500">Suma por factura:</span>
+                <span
+                  className={
+                    Math.abs(totalDistributed - totalApplied) <= 0.01
+                      ? 'font-semibold text-emerald-700'
+                      : 'font-semibold text-rose-600'
+                  }
+                >
+                  {nio(totalDistributed)} / {nio(totalApplied)}
+                </span>
+              </div>
+            )}
           </div>
-        </div>
+        )}
 
-        <div>
-          <div className="text-xs text-slate-500">Saldo pendiente</div>
-          <div className="font-semibold text-rose-700">
-            {nio(invoice.balance_due)}
+        {allocations.length > 0 && (
+          <div className="grid grid-cols-2 gap-3 pt-1 sm:grid-cols-4 text-xs">
+            <div>
+              <div className="text-slate-500">Subtotal</div>
+              <div className="font-semibold text-slate-800">
+                {nio(totalSelectedSubtotal)}
+              </div>
+            </div>
+            <div>
+              <div className="text-slate-500">IVA</div>
+              <div className="font-semibold text-slate-800">
+                {nio(totalIvaNio)}
+              </div>
+            </div>
+            <div>
+              <div className="text-slate-500">Total facturas</div>
+              <div className="font-semibold text-slate-800">
+                {nio(totalSelectedInvoiceAmount)}
+              </div>
+            </div>
+            <div>
+              <div className="text-slate-500">Saldo pendiente</div>
+              <div className="font-semibold text-rose-700">
+                {nio(totalAvailableBalance)}
+              </div>
+            </div>
           </div>
-        </div>
-
-        <label className="block">
-          <span className="text-xs text-slate-500">Número de recibo *</span>
-
-          <input
-            className="mt-1 w-full rounded-lg border border-slate-200 px-2 py-1 font-mono text-sm font-semibold text-mcqc-dark outline-none focus:border-mcqc-petrol"
-            value={receiptNumber}
-            onChange={(event) =>
-              setReceiptNumber(event.target.value.replace(/\D/g, ''))
-            }
-            placeholder={loadingNumber ? 'Generando...' : '1'}
-            inputMode="numeric"
-            required
-          />
-        </label>
+        )}
       </div>
 
       <div className="rounded-lg border border-slate-200 bg-white p-4">
@@ -947,7 +1530,7 @@ export default function PaymentReceiptForm({
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-[1fr_150px]">
           <label>
             <span className="mb-1 block text-sm font-medium">
-              Importe recibido *
+              Importe recibido {allocations.length > 0 ? '*' : ''}
             </span>
 
             <input
@@ -1016,6 +1599,25 @@ export default function PaymentReceiptForm({
         {form.apply_municipal_withholding && (
           <div className="mt-4 space-y-4">
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              {allocations.length > 1 && (
+                <label className="sm:col-span-2">
+                  <span className="mb-1 block text-sm font-medium">
+                    Factura asociada a la constancia municipal
+                  </span>
+                  <select
+                    className={selectClass}
+                    value={form.municipal_invoice_id}
+                    onChange={(e) => setField('municipal_invoice_id', e.target.value)}
+                  >
+                    {allocations.map((a) => (
+                      <option key={a.invoice_id} value={a.invoice_id}>
+                        Factura #{a.invoice_number}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
               <label>
                 <span className="mb-1 block text-sm font-medium">
                   Monto retenido
@@ -1230,6 +1832,25 @@ export default function PaymentReceiptForm({
         {form.apply_income_tax_withholding && (
           <div className="mt-4 space-y-4">
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              {allocations.length > 1 && (
+                <label className="sm:col-span-2">
+                  <span className="mb-1 block text-sm font-medium">
+                    Factura asociada a la constancia IR
+                  </span>
+                  <select
+                    className={selectClass}
+                    value={form.income_tax_invoice_id}
+                    onChange={(e) => setField('income_tax_invoice_id', e.target.value)}
+                  >
+                    {allocations.map((a) => (
+                      <option key={a.invoice_id} value={a.invoice_id}>
+                        Factura #{a.invoice_number}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
               <label>
                 <span className="mb-1 block text-sm font-medium">
                   Monto retenido
@@ -1660,7 +2281,7 @@ export default function PaymentReceiptForm({
             <div className="text-slate-500">Saldo después del pago</div>
 
             <div className="font-bold text-slate-800">
-              {nio(balanceAfterPayment)}
+              {allocations.length > 0 ? nio(balanceAfterPayment) : 'Por vincular'}
             </div>
           </div>
         </div>
