@@ -39,6 +39,8 @@ import {
   UserPlus,
   Building2,
   Trash2,
+  LayoutGrid,
+  List,
 } from 'lucide-react';
 
 type OfferStatus = 'pendiente' | 'en_revision' | 'enviada';
@@ -127,6 +129,13 @@ function nextOfferCode(existing: string[], year: number): string | null {
   return max >= 999
     ? null
     : `${OFFER_CODE_PREFIX}${yy}${String(max + 1).padStart(3, '0')}`;
+}
+
+function compareOfferCodeDesc(a: string, b: string): number {
+  return b.trim().localeCompare(a.trim(), undefined, {
+    numeric: true,
+    sensitivity: 'base',
+  });
 }
 
 function isOlderThanOneMonth(dateISO: string): boolean {
@@ -239,6 +248,7 @@ export default function Offers({
   const [wonCode, setWonCode] = useState<string | null>(null);
   const [draggedOfferId, setDraggedOfferId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<'kanban' | 'lista'>('kanban');
   const [collapsedStages, setCollapsedStages] = useState<Set<Stage>>(
     new Set(['aprobado', 'perdido'])
   );
@@ -911,6 +921,14 @@ export default function Offers({
     serviceName,
   ]);
 
+  const sortedOffers = useMemo(() => {
+    return [...filtered].sort((a, b) => {
+      const codeCmp = compareOfferCodeDesc(a.offer_code, b.offer_code);
+      if (codeCmp !== 0) return codeCmp;
+      return b.prepared_date.localeCompare(a.prepared_date);
+    });
+  }, [filtered]);
+
   const totalUsd = filtered.reduce((sum, o) => sum + o.subtotal_usd, 0);
 
   const ownerFilterNames = Array.from(
@@ -1064,7 +1082,7 @@ export default function Offers({
             className="w-full pl-10 pr-4 py-2.5 text-sm rounded-xl focus:outline-none"
           />
         </div>
-        <div className="inline-flex gap-1 rounded-xl bg-slate-200/70 p-1">
+        <div className="inline-flex gap-1 rounded-xl bg-slate-200/70 p-1 self-start">
           {(['MC', 'QC'] as Company[]).map((c) => (
             <button
               key={c}
@@ -1092,6 +1110,32 @@ export default function Offers({
             </option>
           ))}
         </select>
+        <div className="inline-flex gap-1 rounded-xl bg-slate-200/70 p-1 self-start">
+          <button
+            type="button"
+            onClick={() => setViewMode('kanban')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
+              viewMode === 'kanban'
+                ? 'bg-mcqc-dark text-white'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <LayoutGrid className="h-4 w-4" />
+            Kanban
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode('lista')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
+              viewMode === 'lista'
+                ? 'bg-mcqc-dark text-white'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <List className="h-4 w-4" />
+            Lista
+          </button>
+        </div>
       </div>
 
       <p className="text-xs text-slate-500 font-mono tabular-nums">
@@ -1113,239 +1157,484 @@ export default function Offers({
         )}
       </p>
 
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-4">
-        {(Object.keys(STAGES) as Stage[]).map((stage) => {
-          const stageOffers = filtered.filter((offer) => offer.stage === stage);
+      {viewMode === 'lista' ? (
+        <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+          <div className="hidden lg:grid lg:grid-cols-[110px_84px_1fr_125px_140px_130px_96px] gap-3 px-4 py-2.5 bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+            <span>Código</span>
+            <span>Fecha</span>
+            <span>Cliente / Descripción</span>
+            <span className="text-right">Subtotal</span>
+            <span>Estado / Etapa</span>
+            <span>Responsable</span>
+            <span className="text-right">Acciones</span>
+          </div>
 
-          const stageUsd = stageOffers.reduce(
-            (sum, offer) => sum + offer.subtotal_usd,
-            0
-          );
+          <div className="divide-y divide-slate-100">
+            {sortedOffers.map((offer) => {
+              const briefDesc =
+                offer.description?.trim() ||
+                (offer.service_id ? serviceName.get(offer.service_id) || '' : '');
+              const clientLabel = clientName.get(offer.client_id) || 'Cliente';
+              const statusBadgeCls =
+                offer.status === 'enviada'
+                  ? 'bg-emerald-100 text-emerald-700'
+                  : offer.status === 'en_revision'
+                    ? 'bg-rose-100 text-rose-700'
+                    : 'bg-slate-100 text-slate-600';
 
-          return (
-            <section
-              key={stage}
-              onDragOver={(event) => event.preventDefault()}
-              onDrop={(event) => {
-                event.preventDefault();
+              return (
+                <div
+                  key={offer.id}
+                  className="hover:bg-slate-50/70 transition-colors"
+                >
+                  {/* Escritorio */}
+                  <div className="hidden lg:grid lg:grid-cols-[110px_84px_1fr_125px_140px_130px_96px] gap-3 px-4 py-2.5 items-center text-sm">
+                    <div className="min-w-0">
+                      <span className="font-mono font-semibold text-mcqc-dark">
+                        {offer.offer_code}
+                      </span>
+                      <p className="text-[10px] font-medium text-slate-400 leading-tight">
+                        {offer.company}
+                        {offer.iva_rate === 0 && (
+                          <span className="text-amber-700"> · Exonerada</span>
+                        )}
+                      </p>
+                    </div>
 
-                if (draggedOfferId) {
-                  void moveOfferToStage(draggedOfferId, stage);
-                  setDraggedOfferId(null);
-                }
-              }}
-              className="min-w-0 rounded-xl border border-slate-200 bg-slate-100 p-3"
-            >
-              <div className="mb-3">
-                <div className="flex items-center justify-between gap-2">
-                  <h2 className={`text-sm font-bold ${STAGE_TEXT[stage]}`}>
-                    {STAGES[stage]}
-                  </h2>
-
-                  <div className="flex items-center gap-2">
-                    {(stage === 'aprobado' || stage === 'perdido') && (
-                      <button
-                        type="button"
-                        onClick={() => toggleStage(stage)}
-                        className="flex h-6 w-6 items-center justify-center rounded-full bg-white text-lg font-bold text-slate-600 hover:bg-slate-200"
-                        title={
-                          collapsedStages.has(stage) ? 'Expandir' : 'Resumir'
-                        }
-                      >
-                        {collapsedStages.has(stage) ? '+' : '−'}
-                      </button>
-                    )}
-
-                    <span className="rounded-full bg-white px-2 py-1 text-xs font-semibold text-slate-500">
-                      {stageOffers.length}
-                    </span>
-                  </div>
-                </div>
-
-                <p className="mt-1 text-xs font-semibold text-mcqc-dark">
-                  {usd(stageUsd)}
-                </p>
-              </div>
-
-              <div className="space-y-3">
-                {stageOffers.map((offer) =>
-                  collapsedStages.has(stage) ? (
-                    <article
-                      key={offer.id}
-                      draggable
-                      onDragStart={() => setDraggedOfferId(offer.id)}
-                      onDragEnd={() => setDraggedOfferId(null)}
-                      className="cursor-grab rounded-xl border border-slate-200 bg-white p-3 shadow-sm active:cursor-grabbing"
+                    <span
+                      className={`text-xs font-mono tabular-nums ${
+                        isOlderThanOneMonth(offer.prepared_date)
+                          ? 'font-semibold text-rose-600'
+                          : 'text-slate-500'
+                      }`}
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <p className="font-mono text-sm font-bold text-mcqc-dark">
-                            {offer.offer_code}
-                            <span className="ml-2 text-xs font-normal text-slate-500">
-                              {offer.company} · {fmtDate(offer.prepared_date)}
+                      {fmtDate(offer.prepared_date)}
+                    </span>
+
+                    <div className="min-w-0">
+                      <p className="font-medium text-mcqc-dark truncate">
+                        {clientLabel}
+                      </p>
+                      {(briefDesc || (offer.norms && offer.norms.length > 0)) && (
+                        <p className="text-xs text-slate-500 truncate">
+                          {briefDesc}
+                          {offer.norms && offer.norms.length > 0 && (
+                            <span>
+                              {briefDesc ? ' · ' : ''}
+                              {offer.norms.join(', ')}
                             </span>
-                          </p>
+                          )}
+                        </p>
+                      )}
+                    </div>
 
-                          <p className="truncate text-sm text-slate-700">
-                            {clientName.get(offer.client_id) || 'Cliente'}
-                          </p>
-                        </div>
-
-                        <div className="flex shrink-0 gap-1">
-                          <button
-                            type="button"
-                            onClick={() => openForm(offer)}
-                            className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"
-                            title="Editar oferta"
-                          >
-                            <Pencil className="h-4 w-4" />
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => void deleteOffer(offer)}
-                            disabled={deletingId === offer.id}
-                            className="rounded-lg p-2 text-rose-600 hover:bg-rose-50 disabled:opacity-50"
-                            title="Eliminar oferta"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
-                        </div>
-                      </div>
-
-                      <p className="mt-2 font-mono text-sm font-semibold text-mcqc-dark">
+                    <div className="text-right font-mono tabular-nums">
+                      <p className="text-sm font-semibold text-mcqc-dark leading-tight">
                         {usd(offer.subtotal_usd)}
                       </p>
-                    </article>
-                  ) : (
-                    <article
-                      key={offer.id}
-                      draggable
-                      onDragStart={() => setDraggedOfferId(offer.id)}
-                      onDragEnd={() => setDraggedOfferId(null)}
-                      className="cursor-grab rounded-xl border border-slate-200 bg-white p-3 shadow-sm active:cursor-grabbing"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <p className="font-mono text-sm font-bold text-mcqc-dark">
-                            {offer.offer_code}
-                            <span
-                              className={`ml-2 text-xs ${
-                                isOlderThanOneMonth(offer.prepared_date)
-                                  ? 'font-semibold text-rose-600'
-                                  : 'font-normal text-slate-500'
-                              }`}
-                            >
-                              {fmtDate(offer.prepared_date)}
-                            </span>
-                          </p>
+                      <p className="text-[11px] text-slate-400 leading-tight">
+                        {nio(offer.subtotal_nio)}
+                      </p>
+                    </div>
 
-                          <p className="truncate text-sm font-medium text-slate-700">
-                            {clientName.get(offer.client_id) || 'Cliente'}
-                          </p>
+                    <div className="min-w-0 space-y-1">
+                      <p
+                        className={`text-xs font-semibold ${STAGE_TEXT[offer.stage]}`}
+                      >
+                        {STAGES[offer.stage]}
+                      </p>
+                      <span
+                        className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${statusBadgeCls}`}
+                      >
+                        {OFFER_STATUS[offer.status]}
+                      </span>
+                    </div>
 
-                          <span
-                            className={`mt-2 inline-flex rounded-full px-2 py-1 text-xs font-semibold ${
-                              offer.status === 'enviada'
-                                ? 'bg-emerald-100 text-emerald-700'
-                                : offer.status === 'en_revision'
-                                  ? 'bg-rose-100 text-rose-700'
-                                  : 'bg-slate-100 text-slate-600'
-                            }`}
-                          >
-                            {OFFER_STATUS[offer.status]}
-                          </span>
-                        </div>
+                    <span className="text-xs text-slate-600 truncate">
+                      {offer.owner}
+                    </span>
 
-                        <div className="flex shrink-0 items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => openForm(offer)}
-                            className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"
-                            title="Editar oferta"
-                          >
-                            <Pencil className="h-4 w-4" />
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => void deleteOffer(offer)}
-                            disabled={deletingId === offer.id}
-                            className="rounded-lg p-2 text-rose-600 hover:bg-rose-50 disabled:opacity-50"
-                            title="Eliminar oferta"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="mt-3 border-t border-slate-100 pt-2">
-                        <div>
-                          <p className="text-[10px] text-slate-400">Subtotal</p>
-
-                          <p className="font-mono text-sm font-semibold text-mcqc-dark">
-                            {nio(offer.subtotal_nio)}
-                          </p>
-
-                          <p className="text-xs font-mono text-slate-500">
-                            {usd(offer.subtotal_usd)}
-                          </p>
-                        </div>
-
-                        <div className="mt-3 grid grid-cols-2 gap-3 border-t border-slate-100 pt-2">
-                          <div>
-                            <p className="text-[10px] text-slate-400">
-                              IVA {fmtPercent(offer.iva_rate)}
-                            </p>
-
-                            <p className="font-mono text-xs text-slate-600">
-                              {nio(offer.iva_nio)}
-                            </p>
-
-                            <p className="font-mono text-xs text-slate-500">
-                              {usd(offer.iva_usd)}
-                            </p>
-                          </div>
-
-                          <div className="text-right">
-                            <p className="text-[10px] text-slate-400">Total</p>
-
-                            <p className="font-mono text-sm font-bold text-mcqc-dark">
-                              {nio(offer.total_nio)}
-                            </p>
-
-                            <p className="font-mono text-xs font-semibold text-slate-600">
-                              {usd(offer.total_usd)}
-                            </p>
-                          </div>
-                        </div>
-                      </div>
-
+                    <div className="flex items-center justify-end gap-1">
                       {offer.drive_url && (
                         <a
                           href={offer.drive_url}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-mcqc-petrol hover:underline"
+                          className="p-1.5 text-mcqc-petrol hover:bg-slate-100 rounded-lg"
+                          title="Abrir documento"
                         >
-                          <ExternalLink className="h-3.5 w-3.5" />
-                          Documento
+                          <ExternalLink className="w-4 h-4" />
                         </a>
                       )}
-                    </article>
-                  )
-                )}
+                      <button
+                        type="button"
+                        onClick={() => openForm(offer)}
+                        className="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg"
+                        title="Editar oferta"
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void deleteOffer(offer)}
+                        disabled={deletingId === offer.id}
+                        className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg disabled:opacity-50"
+                        title="Eliminar oferta"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
 
-                {stageOffers.length === 0 && (
-                  <p className="rounded-lg border border-dashed border-slate-300 bg-white/60 p-4 text-center text-xs text-slate-400">
-                    No hay ofertas
+                  {/* Móvil */}
+                  <div className="lg:hidden p-3.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-sm min-w-0">
+                        <span className="font-mono font-semibold text-mcqc-dark">
+                          {offer.offer_code}
+                        </span>
+                        <span className="text-[11px] text-slate-400">
+                          {offer.company}
+                        </span>
+                        <span
+                          className={`text-xs font-mono tabular-nums ${
+                            isOlderThanOneMonth(offer.prepared_date)
+                              ? 'font-semibold text-rose-600'
+                              : 'text-slate-500'
+                          }`}
+                        >
+                          {fmtDate(offer.prepared_date)}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {offer.drive_url && (
+                          <a
+                            href={offer.drive_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="p-1.5 text-mcqc-petrol hover:bg-slate-100 rounded-lg"
+                            title="Abrir documento"
+                          >
+                            <ExternalLink className="w-4 h-4" />
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => openForm(offer)}
+                          className="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg"
+                          title="Editar oferta"
+                        >
+                          <Pencil className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void deleteOffer(offer)}
+                          disabled={deletingId === offer.id}
+                          className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg disabled:opacity-50"
+                          title="Eliminar oferta"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex items-baseline justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-mcqc-dark truncate">
+                          {clientLabel}
+                        </p>
+                        {(briefDesc || (offer.norms && offer.norms.length > 0)) && (
+                          <p className="text-xs text-slate-500 truncate">
+                            {briefDesc}
+                            {offer.norms && offer.norms.length > 0 && (
+                              <span>
+                                {briefDesc ? ' · ' : ''}
+                                {offer.norms.join(', ')}
+                              </span>
+                            )}
+                          </p>
+                        )}
+                      </div>
+                      <div className="text-right font-mono tabular-nums shrink-0">
+                        <p className="text-sm font-bold text-mcqc-dark">
+                          {usd(offer.subtotal_usd)}
+                        </p>
+                        <p className="text-[11px] text-slate-400">
+                          {nio(offer.subtotal_nio)}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 pt-1 text-xs">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`font-semibold ${STAGE_TEXT[offer.stage]}`}
+                        >
+                          {STAGES[offer.stage]}
+                        </span>
+                        <span
+                          className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${statusBadgeCls}`}
+                        >
+                          {OFFER_STATUS[offer.status]}
+                        </span>
+                      </div>
+                      <span className="text-slate-500 truncate">
+                        {offer.owner}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+
+            {sortedOffers.length === 0 && (
+              <p className="text-sm text-slate-500 p-8 text-center">
+                No hay ofertas en esta vista.
+              </p>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-4">
+          {(Object.keys(STAGES) as Stage[]).map((stage) => {
+            const stageOffers = filtered.filter(
+              (offer) => offer.stage === stage
+            );
+
+            const stageUsd = stageOffers.reduce(
+              (sum, offer) => sum + offer.subtotal_usd,
+              0
+            );
+
+            return (
+              <section
+                key={stage}
+                onDragOver={(event) => event.preventDefault()}
+                onDrop={(event) => {
+                  event.preventDefault();
+
+                  if (draggedOfferId) {
+                    void moveOfferToStage(draggedOfferId, stage);
+                    setDraggedOfferId(null);
+                  }
+                }}
+                className="min-w-0 rounded-xl border border-slate-200 bg-slate-100 p-3"
+              >
+                <div className="mb-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className={`text-sm font-bold ${STAGE_TEXT[stage]}`}>
+                      {STAGES[stage]}
+                    </h2>
+
+                    <div className="flex items-center gap-2">
+                      {(stage === 'aprobado' || stage === 'perdido') && (
+                        <button
+                          type="button"
+                          onClick={() => toggleStage(stage)}
+                          className="flex h-6 w-6 items-center justify-center rounded-full bg-white text-lg font-bold text-slate-600 hover:bg-slate-200"
+                          title={
+                            collapsedStages.has(stage) ? 'Expandir' : 'Resumir'
+                          }
+                        >
+                          {collapsedStages.has(stage) ? '+' : '−'}
+                        </button>
+                      )}
+
+                      <span className="rounded-full bg-white px-2 py-1 text-xs font-semibold text-slate-500">
+                        {stageOffers.length}
+                      </span>
+                    </div>
+                  </div>
+
+                  <p className="mt-1 text-xs font-semibold text-mcqc-dark">
+                    {usd(stageUsd)}
                   </p>
-                )}
-              </div>
-            </section>
-          );
-        })}
-      </div>
+                </div>
+
+                <div className="space-y-3">
+                  {stageOffers.map((offer) =>
+                    collapsedStages.has(stage) ? (
+                      <article
+                        key={offer.id}
+                        draggable
+                        onDragStart={() => setDraggedOfferId(offer.id)}
+                        onDragEnd={() => setDraggedOfferId(null)}
+                        className="cursor-grab rounded-xl border border-slate-200 bg-white p-3 shadow-sm active:cursor-grabbing"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="font-mono text-sm font-bold text-mcqc-dark">
+                              {offer.offer_code}
+                              <span className="ml-2 text-xs font-normal text-slate-500">
+                                {offer.company} · {fmtDate(offer.prepared_date)}
+                              </span>
+                            </p>
+
+                            <p className="truncate text-sm text-slate-700">
+                              {clientName.get(offer.client_id) || 'Cliente'}
+                            </p>
+                          </div>
+
+                          <div className="flex shrink-0 gap-1">
+                            <button
+                              type="button"
+                              onClick={() => openForm(offer)}
+                              className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"
+                              title="Editar oferta"
+                            >
+                              <Pencil className="h-4 w-4" />
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => void deleteOffer(offer)}
+                              disabled={deletingId === offer.id}
+                              className="rounded-lg p-2 text-rose-600 hover:bg-rose-50 disabled:opacity-50"
+                              title="Eliminar oferta"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </div>
+                        </div>
+
+                        <p className="mt-2 font-mono text-sm font-semibold text-mcqc-dark">
+                          {usd(offer.subtotal_usd)}
+                        </p>
+                      </article>
+                    ) : (
+                      <article
+                        key={offer.id}
+                        draggable
+                        onDragStart={() => setDraggedOfferId(offer.id)}
+                        onDragEnd={() => setDraggedOfferId(null)}
+                        className="cursor-grab rounded-xl border border-slate-200 bg-white p-3 shadow-sm active:cursor-grabbing"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="font-mono text-sm font-bold text-mcqc-dark">
+                              {offer.offer_code}
+                              <span
+                                className={`ml-2 text-xs ${
+                                  isOlderThanOneMonth(offer.prepared_date)
+                                    ? 'font-semibold text-rose-600'
+                                    : 'font-normal text-slate-500'
+                                }`}
+                              >
+                                {fmtDate(offer.prepared_date)}
+                              </span>
+                            </p>
+
+                            <p className="truncate text-sm font-medium text-slate-700">
+                              {clientName.get(offer.client_id) || 'Cliente'}
+                            </p>
+
+                            <span
+                              className={`mt-2 inline-flex rounded-full px-2 py-1 text-xs font-semibold ${
+                                offer.status === 'enviada'
+                                  ? 'bg-emerald-100 text-emerald-700'
+                                  : offer.status === 'en_revision'
+                                    ? 'bg-rose-100 text-rose-700'
+                                    : 'bg-slate-100 text-slate-600'
+                              }`}
+                            >
+                              {OFFER_STATUS[offer.status]}
+                            </span>
+                          </div>
+
+                          <div className="flex shrink-0 items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => openForm(offer)}
+                              className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"
+                              title="Editar oferta"
+                            >
+                              <Pencil className="h-4 w-4" />
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => void deleteOffer(offer)}
+                              disabled={deletingId === offer.id}
+                              className="rounded-lg p-2 text-rose-600 hover:bg-rose-50 disabled:opacity-50"
+                              title="Eliminar oferta"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="mt-3 border-t border-slate-100 pt-2">
+                          <div>
+                            <p className="text-[10px] text-slate-400">
+                              Subtotal
+                            </p>
+
+                            <p className="font-mono text-sm font-semibold text-mcqc-dark">
+                              {nio(offer.subtotal_nio)}
+                            </p>
+
+                            <p className="text-xs font-mono text-slate-500">
+                              {usd(offer.subtotal_usd)}
+                            </p>
+                          </div>
+
+                          <div className="mt-3 grid grid-cols-2 gap-3 border-t border-slate-100 pt-2">
+                            <div>
+                              <p className="text-[10px] text-slate-400">
+                                IVA {fmtPercent(offer.iva_rate)}
+                              </p>
+
+                              <p className="font-mono text-xs text-slate-600">
+                                {nio(offer.iva_nio)}
+                              </p>
+
+                              <p className="font-mono text-xs text-slate-500">
+                                {usd(offer.iva_usd)}
+                              </p>
+                            </div>
+
+                            <div className="text-right">
+                              <p className="text-[10px] text-slate-400">
+                                Total
+                              </p>
+
+                              <p className="font-mono text-sm font-bold text-mcqc-dark">
+                                {nio(offer.total_nio)}
+                              </p>
+
+                              <p className="font-mono text-xs font-semibold text-slate-600">
+                                {usd(offer.total_usd)}
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+
+                        {offer.drive_url && (
+                          <a
+                            href={offer.drive_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-mcqc-petrol hover:underline"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                            Documento
+                          </a>
+                        )}
+                      </article>
+                    )
+                  )}
+
+                  {stageOffers.length === 0 && (
+                    <p className="rounded-lg border border-dashed border-slate-300 bg-white/60 p-4 text-center text-xs text-slate-400">
+                      No hay ofertas
+                    </p>
+                  )}
+                </div>
+              </section>
+            );
+          })}
+        </div>
+      )}
 
       <Modal
         open={modal}
