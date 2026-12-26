@@ -9,7 +9,7 @@ import AmountInput, { type Currency } from './AmountInput';
 import ClientSearchInput from './ClientSearchInput';
 import Modal from './Modal';
 import ServiceNormField from './ServiceNormField';
-import { Ban, Download, Pencil, Plus, RotateCcw, Search } from 'lucide-react';
+import { Ban, Calendar, Download, Pencil, Plus, RotateCcw, Search, X } from 'lucide-react';
 
 export interface InvoiceClient {
   id: string;
@@ -21,6 +21,30 @@ export interface InvoiceClient {
 }
 
 type InvoiceStatus = 'emitida' | 'anulada';
+type DateFilterMode = 'todas' | 'mes' | 'trimestre' | 'anio' | 'personalizado';
+type CsvCompanyScope = 'TODAS' | Company;
+
+const MONTHS = [
+  { value: 1, label: 'Enero' },
+  { value: 2, label: 'Febrero' },
+  { value: 3, label: 'Marzo' },
+  { value: 4, label: 'Abril' },
+  { value: 5, label: 'Mayo' },
+  { value: 6, label: 'Junio' },
+  { value: 7, label: 'Julio' },
+  { value: 8, label: 'Agosto' },
+  { value: 9, label: 'Septiembre' },
+  { value: 10, label: 'Octubre' },
+  { value: 11, label: 'Noviembre' },
+  { value: 12, label: 'Diciembre' },
+];
+
+const QUARTERS = [
+  { value: 1, label: 'T1 (Ene – Mar)' },
+  { value: 2, label: 'T2 (Abr – Jun)' },
+  { value: 3, label: 'T3 (Jul – Sep)' },
+  { value: 4, label: 'T4 (Oct – Dic)' },
+];
 
 interface Invoice {
   id: string;
@@ -125,6 +149,10 @@ function preview(subtotalNio: number, rate: number, ivaRate: number, ivaOverride
   };
 }
 
+function effectiveInvoiceDate(inv: Invoice): string {
+  return inv.status === 'anulada' ? inv.voided_date || inv.invoice_date : inv.invoice_date;
+}
+
 interface InvoicesProps {
   clients: InvoiceClient[];
   settings: AppSettings;
@@ -144,12 +172,28 @@ export default function Invoices({
   voidReasons,
   searchRequest,
 }: InvoicesProps) {
+  const today = todayISO();
+  const currentYear = Number(today.slice(0, 4));
+  const currentMonth = Number(today.slice(5, 7));
+  const currentQuarter = Math.ceil(currentMonth / 3);
+
   const [company, setCompany] = useState<Company>('MC');
   const [statusFilter, setStatusFilter] = useState<'todas' | InvoiceStatus>('todas');
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [loading, setLoading] = useState(true);
   const [pageError, setPageError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
+
+  const [dateMode, setDateMode] = useState<DateFilterMode>('todas');
+  const [filterYear, setFilterYear] = useState(currentYear);
+  const [filterMonth, setFilterMonth] = useState(currentMonth);
+  const [filterQuarter, setFilterQuarter] = useState(currentQuarter);
+  const [customFrom, setCustomFrom] = useState('');
+  const [customTo, setCustomTo] = useState('');
+
+  const [csvModal, setCsvModal] = useState(false);
+  const [csvScope, setCsvScope] = useState<CsvCompanyScope>('TODAS');
+  const [csvApplyFilters, setCsvApplyFilters] = useState(false);
 
   const [modal, setModal] = useState(false);
   const [editing, setEditing] = useState<Invoice | null>(null);
@@ -206,47 +250,110 @@ export default function Invoices({
     if (!searchRequest) return;
     if (searchRequest.company) setCompany(searchRequest.company);
     setStatusFilter('todas');
+    setDateMode('todas');
     setSearch(searchRequest.query);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchRequest?.token]);
 
-  const filtered = useMemo(() => {
+  const availableYears = useMemo(() => {
+    const years = new Set<number>([currentYear]);
+    for (const inv of invoices) {
+      const d = effectiveInvoiceDate(inv);
+      const y = Number(d.slice(0, 4));
+      if (Number.isFinite(y) && y >= 2000) years.add(y);
+    }
+    return Array.from(years).sort((a, b) => b - a);
+  }, [invoices, currentYear]);
+
+  function matchesDateFilter(inv: Invoice): boolean {
+    if (dateMode === 'todas') return true;
+    const d = effectiveInvoiceDate(inv);
+    if (!d) return false;
+
+    if (dateMode === 'mes') {
+      const target = `${filterYear}-${String(filterMonth).padStart(2, '0')}`;
+      return d.slice(0, 7) === target;
+    }
+    if (dateMode === 'trimestre') {
+      const y = Number(d.slice(0, 4));
+      const m = Number(d.slice(5, 7));
+      return y === filterYear && Math.ceil(m / 3) === filterQuarter;
+    }
+    if (dateMode === 'anio') {
+      return Number(d.slice(0, 4)) === filterYear;
+    }
+    if (dateMode === 'personalizado') {
+      if (customFrom && d < customFrom) return false;
+      if (customTo && d > customTo) return false;
+      return true;
+    }
+    return true;
+  }
+
+  function matchesSearchAndStatus(inv: Invoice): boolean {
+    if (statusFilter !== 'todas' && inv.status !== statusFilter) return false;
+    if (!matchesDateFilter(inv)) return false;
     const q = search.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      inv.invoice_number.toLowerCase().includes(q) ||
+      (inv.legal_name || '').toLowerCase().includes(q) ||
+      (inv.ruc || '').toLowerCase().includes(q) ||
+      (inv.concept || '').toLowerCase().includes(q) ||
+      (inv.norms || []).join(' ').toLowerCase().includes(q) ||
+      (inv.void_reason || '').toLowerCase().includes(q)
+    );
+  }
+
+  const filtered = useMemo(() => {
     return invoices
-      .filter((i) => {
-        if (i.company !== company) return false;
-        if (statusFilter !== 'todas' && i.status !== statusFilter) return false;
-        if (!q) return true;
-        return (
-          i.invoice_number.toLowerCase().includes(q) ||
-          (i.legal_name || '').toLowerCase().includes(q) ||
-          (i.ruc || '').toLowerCase().includes(q) ||
-          (i.concept || '').toLowerCase().includes(q) ||
-          (i.norms || []).join(' ').toLowerCase().includes(q) ||
-          (i.void_reason || '').toLowerCase().includes(q)
-        );
-      })
+      .filter((i) => i.company === company && matchesSearchAndStatus(i))
       .sort((a, b) => {
         const numCmp = compareInvoiceNumberDesc(a.invoice_number, b.invoice_number);
         if (numCmp !== 0) return numCmp;
         return b.invoice_date.localeCompare(a.invoice_date);
       });
-  }, [invoices, company, statusFilter, search]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    invoices,
+    company,
+    statusFilter,
+    search,
+    dateMode,
+    filterYear,
+    filterMonth,
+    filterQuarter,
+    customFrom,
+    customTo,
+  ]);
 
   const emittedFiltered = filtered.filter((i) => i.status === 'emitida');
   const voidedCount = filtered.filter((i) => i.status === 'anulada').length;
+  const voidedPct = filtered.length > 0 ? (voidedCount / filtered.length) * 100 : 0;
 
   const totals = emittedFiltered.reduce(
     (t, i) => ({
-      subtotal: t.subtotal + i.subtotal_nio,
-      iva: t.iva + i.iva_nio,
-      total: t.total + i.total_nio,
+      subtotalUsd: t.subtotalUsd + i.subtotal_usd,
+      ivaUsd: t.ivaUsd + i.iva_usd,
       totalUsd: t.totalUsd + i.total_usd,
     }),
-    { subtotal: 0, iva: 0, total: 0, totalUsd: 0 }
+    { subtotalUsd: 0, ivaUsd: 0, totalUsd: 0 }
   );
 
   const countByCompany = (c: Company) => invoices.filter((i) => i.company === c).length;
+
+  const hasActiveFilters =
+    statusFilter !== 'todas' ||
+    dateMode !== 'todas' ||
+    search.trim() !== '';
+
+  function clearFilters() {
+    setStatusFilter('todas');
+    setDateMode('todas');
+    setCustomFrom('');
+    setCustomTo('');
+    setSearch('');
+  }
 
   function setField<K extends keyof FormState>(key: K, value: FormState[K]) {
     setForm((f) => ({ ...f, [key]: value }));
@@ -455,10 +562,63 @@ export default function Invoices({
     await loadInvoices();
   }
 
+  function openCsvModal() {
+    setCsvScope('TODAS');
+    setCsvApplyFilters(hasActiveFilters);
+    setCsvModal(true);
+  }
+
+  const csvRowsPreview = useMemo(() => {
+    return invoices
+      .filter((i) => {
+        if (csvScope !== 'TODAS' && i.company !== csvScope) return false;
+        if (csvApplyFilters && !matchesSearchAndStatus(i)) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        const compCmp = a.company.localeCompare(b.company);
+        if (compCmp !== 0) return compCmp;
+        const numCmp = compareInvoiceNumberDesc(a.invoice_number, b.invoice_number);
+        if (numCmp !== 0) return numCmp;
+        return b.invoice_date.localeCompare(a.invoice_date);
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    invoices,
+    csvScope,
+    csvApplyFilters,
+    statusFilter,
+    search,
+    dateMode,
+    filterYear,
+    filterMonth,
+    filterQuarter,
+    customFrom,
+    customTo,
+  ]);
+
   function exportCsv() {
-    const header = ['Empresa', 'Numero', 'Estado', 'Fecha', 'Fecha_Anulacion', 'RUC', 'Razon_Social', 'Concepto', 'Normas', 'Subtotal_NIO', 'IVA_NIO', 'Total_NIO', 'Total_USD', 'Comentario'];
+    const header = [
+      'Empresa',
+      'Numero',
+      'Estado',
+      'Fecha',
+      'Fecha_Anulacion',
+      'RUC',
+      'Razon_Social',
+      'Concepto',
+      'Normas',
+      'Subtotal_NIO',
+      'IVA_NIO',
+      'Total_NIO',
+      'Subtotal_USD',
+      'IVA_USD',
+      'Total_USD',
+      'TC',
+      'Comentario',
+    ];
     const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const rows = filtered.map((i) => [
+    const rows = csvRowsPreview.map((i) => [
       i.company,
       i.invoice_number,
       i.status,
@@ -471,17 +631,22 @@ export default function Invoices({
       i.subtotal_nio,
       i.iva_nio,
       i.total_nio,
+      i.subtotal_usd,
+      i.iva_usd,
       i.total_usd,
+      i.exchange_rate,
       i.void_reason || '',
     ]);
-    const csv = [header, ...rows].map((r) => r.map(esc).join(',')).join('\n');
+    const csv = '\uFEFF' + [header, ...rows].map((r) => r.map(esc).join(',')).join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `facturas_${company}_${todayISO()}.csv`;
+    const scopeTag = csvScope === 'TODAS' ? 'todas' : csvScope;
+    a.download = `facturas_${scopeTag}_${todayISO()}.csv`;
     a.click();
     URL.revokeObjectURL(url);
+    setCsvModal(false);
   }
 
   const formCompany = form.company;
@@ -508,6 +673,7 @@ export default function Invoices({
   if (loading) return <p className="text-sm text-slate-500">Cargando facturas...</p>;
 
   const inputCls = 'w-full px-3 py-2 text-sm border border-slate-200 rounded-lg';
+  const filterSelectCls = 'px-3 py-2 text-sm border border-slate-200 rounded-xl bg-white text-slate-700';
 
   return (
     <div className="space-y-4">
@@ -515,13 +681,13 @@ export default function Invoices({
         <div>
           <h1 className="text-2xl font-bold text-mcqc-dark">Facturación</h1>
           <p className="text-sm text-slate-500">
-            TC C$ {settings.exchangeRate} · IVA {fmtPercent(settings.ivaRate)} % · orden descendente por número de factura.
+            Administra facturas y anulaciones, consulta movimientos, visualiza totales y exporta datos.
           </p>
         </div>
         <div className="flex flex-wrap gap-2 self-start shrink-0">
           <button
             type="button"
-            onClick={exportCsv}
+            onClick={openCsvModal}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-sm bg-white border border-slate-200 text-slate-700 rounded-lg hover:bg-slate-50 whitespace-nowrap"
           >
             <Download className="w-4 h-4" /> Reporte CSV
@@ -581,27 +747,152 @@ export default function Invoices({
         </div>
       </div>
 
-      <div className="relative bg-white rounded-xl border border-slate-200">
-        <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
-        <input
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Buscar por número, razón social, RUC, concepto o motivo de anulación..."
-          className="w-full pl-10 pr-4 py-2.5 text-sm rounded-xl focus:outline-none"
-        />
+      {/* Buscador y filtro por período */}
+      <div className="flex flex-col lg:flex-row gap-2">
+        <div className="relative flex-1 bg-white rounded-xl border border-slate-200">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Buscar por número, razón social, RUC, concepto o motivo de anulación..."
+            className="w-full pl-10 pr-4 py-2.5 text-sm rounded-xl focus:outline-none"
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center gap-1.5 px-3 py-2 bg-white border border-slate-200 rounded-xl text-sm text-slate-700">
+            <Calendar className="w-4 h-4 text-slate-400 shrink-0" />
+            <select
+              value={dateMode}
+              onChange={(e) => setDateMode(e.target.value as DateFilterMode)}
+              className="bg-transparent focus:outline-none text-sm font-medium text-mcqc-dark"
+            >
+              <option value="todas">Todo el historial</option>
+              <option value="mes">Por mes</option>
+              <option value="trimestre">Por trimestre</option>
+              <option value="anio">Por año</option>
+              <option value="personalizado">Personalizado</option>
+            </select>
+          </div>
+
+          {dateMode === 'mes' && (
+            <>
+              <select
+                value={filterMonth}
+                onChange={(e) => setFilterMonth(Number(e.target.value))}
+                className={filterSelectCls}
+              >
+                {MONTHS.map((m) => (
+                  <option key={m.value} value={m.value}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={filterYear}
+                onChange={(e) => setFilterYear(Number(e.target.value))}
+                className={filterSelectCls}
+              >
+                {availableYears.map((y) => (
+                  <option key={y} value={y}>
+                    {y}
+                  </option>
+                ))}
+              </select>
+            </>
+          )}
+
+          {dateMode === 'trimestre' && (
+            <>
+              <select
+                value={filterQuarter}
+                onChange={(e) => setFilterQuarter(Number(e.target.value))}
+                className={filterSelectCls}
+              >
+                {QUARTERS.map((q) => (
+                  <option key={q.value} value={q.value}>
+                    {q.label}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={filterYear}
+                onChange={(e) => setFilterYear(Number(e.target.value))}
+                className={filterSelectCls}
+              >
+                {availableYears.map((y) => (
+                  <option key={y} value={y}>
+                    {y}
+                  </option>
+                ))}
+              </select>
+            </>
+          )}
+
+          {dateMode === 'anio' && (
+            <select
+              value={filterYear}
+              onChange={(e) => setFilterYear(Number(e.target.value))}
+              className={filterSelectCls}
+            >
+              {availableYears.map((y) => (
+                <option key={y} value={y}>
+                  {y}
+                </option>
+              ))}
+            </select>
+          )}
+
+          {dateMode === 'personalizado' && (
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1.5">
+                <span className="text-xs text-slate-500">Desde</span>
+                <DateInput
+                  value={customFrom}
+                  onChange={setCustomFrom}
+                  className="px-2.5 py-1.5 text-sm border border-slate-200 rounded-xl bg-white text-slate-700"
+                />
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="text-xs text-slate-500">Hasta</span>
+                <DateInput
+                  value={customTo}
+                  onChange={setCustomTo}
+                  className="px-2.5 py-1.5 text-sm border border-slate-200 rounded-xl bg-white text-slate-700"
+                />
+              </div>
+            </div>
+          )}
+
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={clearFilters}
+              className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-medium text-mcqc-petrol hover:bg-slate-100 rounded-xl"
+              title="Limpiar filtros"
+            >
+              <X className="w-3.5 h-3.5" /> Limpiar
+            </button>
+          )}
+        </div>
       </div>
 
-      <div className="text-xs text-slate-500 font-mono tabular-nums flex flex-wrap gap-x-3">
+      <div className="text-xs text-slate-500 font-mono tabular-nums flex flex-wrap gap-x-3 gap-y-1">
         <span>{emittedFiltered.length} emitidas</span>
-        <span>· Subtotal {nio(totals.subtotal)}</span>
-        <span>· IVA {nio(totals.iva)}</span>
-        <span className="font-semibold text-mcqc-dark">· Total {nio(totals.total)} ({usd(totals.totalUsd)})</span>
-        {voidedCount > 0 && <span className="text-rose-700">· {voidedCount} anuladas</span>}
+        <span>· Subtotal {usd(totals.subtotalUsd)}</span>
+        <span>· IVA {usd(totals.ivaUsd)}</span>
+        <span className="font-semibold text-mcqc-dark">· Total {usd(totals.totalUsd)}</span>
+        <span>
+          ·{' '}
+          <span className={voidedCount > 0 ? 'text-rose-700 font-medium' : ''}>
+            {voidedCount} anuladas ({voidedPct.toFixed(1)} %)
+          </span>
+        </span>
       </div>
 
       {/* Vista simplificada en tabla compacta */}
       <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-        <div className="hidden md:grid md:grid-cols-[90px_84px_1fr_110px_100px_132px_76px] gap-3 px-4 py-2.5 bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+        <div className="hidden lg:grid lg:grid-cols-[90px_84px_1fr_118px_108px_132px_76px] gap-3 px-4 py-2.5 bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
           <span>N.º</span>
           <span>Fecha</span>
           <span>Cliente / Concepto</span>
@@ -614,11 +905,11 @@ export default function Invoices({
         <div className="divide-y divide-slate-100">
           {filtered.map((i) => {
             const isVoid = i.status === 'anulada';
-            const displayDate = fmtDate(isVoid ? i.voided_date || i.invoice_date : i.invoice_date);
+            const displayDate = fmtDate(effectiveInvoiceDate(i));
             return (
               <div key={i.id} className="hover:bg-slate-50/70 transition-colors">
                 {/* Escritorio */}
-                <div className="hidden md:grid md:grid-cols-[90px_84px_1fr_110px_100px_132px_76px] gap-3 px-4 py-2.5 items-center text-sm">
+                <div className="hidden lg:grid lg:grid-cols-[90px_84px_1fr_118px_108px_132px_76px] gap-3 px-4 py-2.5 items-center text-sm">
                   <div className="min-w-0">
                     <span className={`font-mono font-semibold ${isVoid ? 'text-rose-700 line-through' : 'text-mcqc-dark'}`}>
                       {i.invoice_number}
@@ -648,13 +939,27 @@ export default function Invoices({
                     )}
                   </div>
 
-                  <span className="text-right font-mono text-xs text-slate-600 tabular-nums">
-                    {isVoid ? '—' : nio(i.subtotal_nio)}
-                  </span>
+                  <div className="text-right font-mono tabular-nums">
+                    {isVoid ? (
+                      <span className="text-xs text-slate-400">—</span>
+                    ) : (
+                      <>
+                        <p className="text-xs font-medium text-slate-700 leading-tight">{nio(i.subtotal_nio)}</p>
+                        <p className="text-[11px] text-slate-400 leading-tight">{usd(i.subtotal_usd)}</p>
+                      </>
+                    )}
+                  </div>
 
-                  <span className="text-right font-mono text-xs text-slate-600 tabular-nums">
-                    {isVoid ? '—' : nio(i.iva_nio)}
-                  </span>
+                  <div className="text-right font-mono tabular-nums">
+                    {isVoid ? (
+                      <span className="text-xs text-slate-400">—</span>
+                    ) : (
+                      <>
+                        <p className="text-xs font-medium text-slate-700 leading-tight">{nio(i.iva_nio)}</p>
+                        <p className="text-[11px] text-slate-400 leading-tight">{usd(i.iva_usd)}</p>
+                      </>
+                    )}
+                  </div>
 
                   <div className="text-right font-mono tabular-nums">
                     {isVoid ? (
@@ -702,8 +1007,8 @@ export default function Invoices({
                   </div>
                 </div>
 
-                {/* Móvil */}
-                <div className="md:hidden p-3.5 space-y-1.5">
+                {/* Móvil / Tablet */}
+                <div className="lg:hidden p-3.5 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-sm min-w-0">
                       <span className={`font-mono font-semibold ${isVoid ? 'text-rose-700 line-through' : 'text-mcqc-dark'}`}>
@@ -733,29 +1038,40 @@ export default function Invoices({
                       )}
                     </div>
                   </div>
-                  <div className="flex items-baseline justify-between gap-3">
-                    <div className="min-w-0">
-                      {isVoid ? (
-                        <p className="text-xs font-medium text-rose-700 truncate">ANULADA — {i.void_reason || 'Sin motivo'}</p>
-                      ) : (
-                        <>
-                          <p className="text-sm font-medium text-mcqc-dark truncate">{i.legal_name}</p>
-                          {i.concept && (
+                  <div className="min-w-0">
+                    {isVoid ? (
+                      <p className="text-xs font-medium text-rose-700 truncate">ANULADA — {i.void_reason || 'Sin motivo'}</p>
+                    ) : (
+                      <>
+                        <p className="text-sm font-medium text-mcqc-dark truncate">{i.legal_name}</p>
+                        {i.concept && (
                           <p className="text-xs text-slate-500 truncate">
                             {i.concept}
                             {i.norms && i.norms.length > 0 && <span> · {i.norms.join(', ')}</span>}
                           </p>
                         )}
-                        </>
-                      )}
-                    </div>
-                    {!isVoid && (
-                      <div className="text-right font-mono tabular-nums shrink-0">
-                        <p className="text-sm font-bold text-mcqc-dark">{nio(i.total_nio)}</p>
-                        <p className="text-[11px] text-slate-400">{usd(i.total_usd)}</p>
-                      </div>
+                      </>
                     )}
                   </div>
+                  {!isVoid && (
+                    <div className="grid grid-cols-3 gap-2 pt-1.5 border-t border-slate-100 font-mono tabular-nums text-right">
+                      <div className="text-left">
+                        <p className="font-sans text-[10px] text-slate-400">Subtotal</p>
+                        <p className="text-xs font-medium text-slate-700">{nio(i.subtotal_nio)}</p>
+                        <p className="text-[11px] text-slate-400">{usd(i.subtotal_usd)}</p>
+                      </div>
+                      <div>
+                        <p className="font-sans text-[10px] text-slate-400">IVA</p>
+                        <p className="text-xs font-medium text-slate-700">{nio(i.iva_nio)}</p>
+                        <p className="text-[11px] text-slate-400">{usd(i.iva_usd)}</p>
+                      </div>
+                      <div>
+                        <p className="font-sans text-[10px] text-slate-400">Total</p>
+                        <p className="text-xs font-bold text-mcqc-dark">{nio(i.total_nio)}</p>
+                        <p className="text-[11px] text-slate-400">{usd(i.total_usd)}</p>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             );
@@ -765,6 +1081,74 @@ export default function Invoices({
           )}
         </div>
       </div>
+
+      {/* Modal Reporte CSV */}
+      <Modal open={csvModal} onClose={() => setCsvModal(false)} title="Exportar Reporte CSV">
+        <div className="space-y-4">
+          <p className="text-xs text-slate-500">
+            Elige qué empresa deseas incluir en el archivo CSV.
+          </p>
+
+          <div>
+            <span className="block text-xs font-medium text-slate-700 mb-1.5">Empresa</span>
+            <div className="grid grid-cols-3 gap-2">
+              {([
+                ['TODAS', `Todas (${invoices.length})`],
+                ['MC', `MC (${countByCompany('MC')})`],
+                ['QC', `QC (${countByCompany('QC')})`],
+              ] as const).map(([val, label]) => (
+                <button
+                  key={val}
+                  type="button"
+                  onClick={() => setCsvScope(val)}
+                  className={`px-3 py-2 text-xs font-semibold rounded-lg border transition-colors ${
+                    csvScope === val
+                      ? 'bg-mcqc-dark text-white border-mcqc-dark'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <label className="flex items-start gap-2 text-sm text-slate-700">
+            <input
+              type="checkbox"
+              checked={csvApplyFilters}
+              onChange={(e) => setCsvApplyFilters(e.target.checked)}
+              className="mt-0.5"
+            />
+            <span>
+              Aplicar filtros activos de pantalla (estado, período y búsqueda)
+            </span>
+          </label>
+
+          <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs text-slate-600">
+            Se exportarán <span className="font-semibold text-mcqc-dark">{csvRowsPreview.length}</span>{' '}
+            {csvRowsPreview.length === 1 ? 'factura' : 'facturas'}.
+          </div>
+
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setCsvModal(false)}
+              className="px-4 py-2 text-sm bg-slate-100 rounded-lg"
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              disabled={csvRowsPreview.length === 0}
+              onClick={exportCsv}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-mcqc-petrol text-white rounded-lg hover:bg-mcqc-dark disabled:opacity-50"
+            >
+              <Download className="w-4 h-4" /> Descargar CSV
+            </button>
+          </div>
+        </div>
+      </Modal>
 
       <Modal
         open={modal}
