@@ -161,7 +161,7 @@ export default function Sidebar({
       )}
 
       <aside
-        className={`fixed inset-y-0 left-0 z-50 w-72 overflow-y-auto bg-mcqc-dark p-3 transition-transform duration-200 md:static md:z-auto md:min-h-[calc(100vh-3.5rem)] md:w-56 md:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-50 w-72 overflow-y-auto bg-mcqc-dark p-3 transition-transform duration-200 md:sticky md:top-14 md:z-auto md:h-[calc(100vh-3.5rem)] md:w-56 md:shrink-0 md:translate-x-0 ${
           open ? 'translate-x-0' : '-translate-x-full'
         }`}
       >

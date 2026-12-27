@@ -1,7 +1,16 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { supabase } from '../lib/supabase';
 import { COUNTRIES, formatRucInput, validateRuc } from '../lib/validators';
-import { fmtDate, fmtPercent, nio, toCents, todayISO, usd, usdToNioRound } from '../lib/format';
+import {
+  fmtDate,
+  fmtPercent,
+  formatServiceLineDescription,
+  nio,
+  toCents,
+  todayISO,
+  usd,
+  usdToNioRound,
+} from '../lib/format';
 import { FALLBACK_VOID_REASONS, type AppSettings } from '../lib/settings';
 import type {
   Company,
@@ -129,6 +138,29 @@ function normalizeCatalogText(value: string): string {
     .replace(/[\u0300-\u036f]/g, '')
     .trim()
     .toLowerCase();
+}
+
+function buildItemsConcept(
+  items: OfferItemDraft[],
+  services: ServiceItem[]
+): string {
+  return items
+    .map((line) => {
+      if (!line.service_id) return '';
+      const svc = services.find((s) => s.id === line.service_id);
+      return formatServiceLineDescription({
+        serviceName: svc?.name || '',
+        mainService:
+          line.catalog?.mainService || svc?.main_service || svc?.category || '',
+        subservice: line.catalog?.subservice || svc?.subservice || '',
+        productPackage: line.catalog?.productPackage || '',
+        billingPeriod: line.catalog?.billingPeriod || '',
+        norms: line.norms,
+        cycleComplete: line.catalog?.cycleComplete === true,
+      });
+    })
+    .filter(Boolean)
+    .join('\n');
 }
 
 function compareInvoiceNumberDesc(a: string, b: string): number {
@@ -584,7 +616,7 @@ export default function Invoices({
       legal_name: form.legal_name.trim(),
       service_id: item.service_id,
       norms: aggregatedNorms,
-      concept: form.concept.trim() || serviceName.get(item.service_id) || '',
+      concept: form.concept.trim() || buildItemsConcept(form.items, services),
       client_id: form.client_id || null,
       subtotal_nio: subtotalNio,
       exchange_rate: rate,
@@ -1330,7 +1362,7 @@ export default function Invoices({
               clients={clients}
               value={form.client_id}
               onChange={pickClient}
-              placeholder="Buscar cliente por nombre o RUC (o deja vacío)..."
+              placeholder="Buscar cliente por nombre o RUC"
             />
           </div>
 
@@ -1366,19 +1398,17 @@ export default function Invoices({
             inputClassName={inputCls}
             onChange={(items) =>
               setForm((current) => {
-                const prevId = current.items[0]?.service_id || '';
-                const nextId = items[0]?.service_id || '';
-                const prevName = prevId ? serviceName.get(prevId) || '' : '';
-                const nextName = nextId ? serviceName.get(nextId) || '' : '';
+                const prevAuto = buildItemsConcept(current.items, services);
+                const nextAuto = buildItemsConcept(items, services);
                 const shouldSync =
                   !current.concept.trim() ||
-                  current.concept.trim() === prevName;
+                  current.concept.trim() === prevAuto.trim();
                 return {
                   ...current,
                   items,
                   concept:
-                    prevId !== nextId && shouldSync
-                      ? nextName
+                    prevAuto !== nextAuto && shouldSync
+                      ? nextAuto
                       : current.concept,
                 };
               })
@@ -1387,7 +1417,7 @@ export default function Invoices({
 
           <textarea
             rows={2}
-            placeholder="Concepto / detalle adicional (opcional)"
+            placeholder="Descripción de la factura (se llena desde el catálogo, puedes editarla)"
             value={form.concept}
             onChange={(e) => setField('concept', e.target.value)}
             className={inputCls}

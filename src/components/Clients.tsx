@@ -8,6 +8,7 @@ import {
   COUNTRIES,
   countryLabel,
   formatRucInput,
+  validateLegalNameFormat,
   validateRuc,
   WA_RE,
   normalizeWhatsapp,
@@ -257,7 +258,16 @@ export default function Clients({
     event.preventDefault();
     setClientError(null);
 
+    const cleanLegal = legalName.trim().toUpperCase();
+    const cleanTrade = tradeName.trim().toUpperCase();
     const cleanRuc = ruc.trim().toUpperCase();
+
+    const legalError = validateLegalNameFormat(cleanLegal);
+    if (legalError) {
+      setClientError(legalError);
+      return;
+    }
+
     const validationError = validateRuc(cleanRuc, country);
 
     if (validationError) {
@@ -268,8 +278,8 @@ export default function Clients({
     setSavingClient(true);
 
     const payload = {
-      legal_name: legalName.trim(),
-      trade_name: tradeName.trim() || null,
+      legal_name: cleanLegal,
+      trade_name: cleanTrade || null,
       country,
       ruc: cleanRuc,
       status: clientStatus,
@@ -1091,19 +1101,32 @@ export default function Clients({
             </div>
           )}
 
-          <input
-            required
-            placeholder="Razón social *"
-            value={legalName}
-            onChange={(event) => setLegalName(event.target.value)}
-            className={inputClass}
-          />
+          <div className="space-y-1">
+            <input
+              required
+              placeholder="Razón social * (ej: EMPRESA, S. A.)"
+              value={legalName}
+              onChange={(event) =>
+                setLegalName(event.target.value.toUpperCase())
+              }
+              className={`${inputClass} uppercase`}
+            />
+            <p className="text-[11px] text-slate-500">
+              Solo mayúsculas. Para S. A. usa el formato exacto:{' '}
+              <span className="font-mono font-medium text-slate-700">
+                EMPRESA, S. A.
+              </span>{' '}
+              (coma, espacio, S., espacio, A.).
+            </p>
+          </div>
 
           <input
             placeholder="Nombre comercial"
             value={tradeName}
-            onChange={(event) => setTradeName(event.target.value)}
-            className={inputClass}
+            onChange={(event) =>
+              setTradeName(event.target.value.toUpperCase())
+            }
+            className={`${inputClass} uppercase`}
           />
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -1150,7 +1173,7 @@ export default function Clients({
             onChange={(event) =>
               setRuc(formatRucInput(event.target.value, country))
             }
-            className={`${inputClass} font-mono`}
+            className={`${inputClass} font-mono uppercase`}
           />
 
           <textarea

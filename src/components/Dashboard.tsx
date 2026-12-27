@@ -592,8 +592,8 @@ export default function Dashboard({
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <KpiCard
             label="Clientes activos"
-            value={activeClients}
-            hint={`de ${totalClients} registrados`}
+            value={`${activeClients} de ${totalClients}`}
+            hint={`${Math.max(0, totalClients - activeClients)} inactivos · ${totalClients} registrados`}
             icon={<UserCheck className="h-5 w-5" />}
             onClick={() => onNavigate('clientes')}
           />

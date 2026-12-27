@@ -50,6 +50,7 @@ interface OfferItemsEditorProps {
   norms: NormItem[];
   rate: number;
   inputClassName: string;
+  compactLayout?: boolean;
   onChange: (items: OfferItemDraft[]) => void;
 }
 
@@ -107,6 +108,20 @@ function isTraining(service: ServiceItem | null): boolean {
   );
 }
 
+function isTrainingTopics(service: ServiceItem | null): boolean {
+  if (!isTraining(service) || !service) return false;
+  const sub = normalizeText(serviceSubservice(service));
+  return sub === 'tema' || sub === 'temas' || sub === 'temas y normas';
+}
+
+function isTrainingNormSubservice(
+  service: ServiceItem | null
+): boolean {
+  if (!isTraining(service) || !service) return false;
+  const sub = normalizeText(serviceSubservice(service));
+  return sub === 'auditores internos' || sub === 'interpretacion';
+}
+
 function isSoftware(service: ServiceItem | null): boolean {
   return Boolean(
     service &&
@@ -146,6 +161,7 @@ export default function OfferItemsEditor({
   norms,
   rate,
   inputClassName,
+  compactLayout = false,
   onChange,
 }: OfferItemsEditorProps) {
   const [queries, setQueries] = useState<
@@ -262,7 +278,11 @@ export default function OfferItemsEditor({
       });
     }
 
-    if (catalog.productPackage) {
+    if (
+      catalog.productPackage &&
+      normalizeText(catalog.productPackage) !==
+        normalizeText(catalog.subservice)
+    ) {
       tags.push({
         type: 'package',
         value: catalog.productPackage,
@@ -322,6 +342,33 @@ export default function OfferItemsEditor({
     );
   }
 
+  function packageValuesForCatalog(
+    catalog: CatalogSelection
+  ): string[] {
+    return Array.from(
+      new Set(
+        optionsForCatalog(catalog)
+          .map((option) => option.product_package)
+          .filter(Boolean)
+      )
+    ) as string[];
+  }
+
+  function hasSelectablePackages(
+    catalog: CatalogSelection
+  ): boolean {
+    const packageValues = packageValuesForCatalog(catalog);
+    if (packageValues.length === 0) return false;
+    if (
+      packageValues.length === 1 &&
+      normalizeText(packageValues[0]) ===
+        normalizeText(catalog.subservice)
+    ) {
+      return false;
+    }
+    return true;
+  }
+
   function getSuggestions(
     item: OfferItemDraft,
     query: string,
@@ -345,7 +392,7 @@ export default function OfferItemsEditor({
         type: 'service',
         value,
       }));
-    } else if (!catalog.subservice) {
+    } else if (!catalog.subservice && !currentService) {
       options = Array.from(
         new Set(
           activeServices
@@ -365,23 +412,16 @@ export default function OfferItemsEditor({
       const catalogOptionsForService =
         optionsForCatalog(catalog);
 
-      const hasConfiguredOptions =
-        catalogOptionsForService.length > 0;
+      const packageValues = packageValuesForCatalog(catalog);
+      const shouldSelectPackage =
+        hasSelectablePackages(catalog) &&
+        !catalog.productPackage;
 
-      if (
-        hasConfiguredOptions &&
-        !catalog.productPackage
-      ) {
+      if (shouldSelectPackage) {
         options.push(
-          ...Array.from(
-            new Set(
-              catalogOptionsForService
-                .map((option) => option.product_package)
-                .filter(Boolean)
-            )
-          ).map((value) => ({
+          ...packageValues.map((value) => ({
             type: 'package' as const,
-            value: value as string,
+            value,
           }))
         );
       } else {
@@ -395,12 +435,18 @@ export default function OfferItemsEditor({
           );
 
         if (canSelectNorms) {
-          const availableNorms = isAudit(currentService) ||
-            isManagementSystem(currentService)
-            ? activeNorms.filter(
-                (norm) => norm.certifiable === true
-              )
-            : activeNorms;
+          const availableNorms =
+            isAudit(currentService) ||
+            isManagementSystem(currentService) ||
+            isTrainingNormSubservice(currentService)
+              ? activeNorms.filter(
+                  (norm) => norm.certifiable === true
+                )
+              : isTrainingTopics(currentService)
+                ? activeNorms.filter(
+                    (norm) => norm.certifiable !== true
+                  )
+                : activeNorms;
 
           options.push(
             ...availableNorms.map((norm) => ({
@@ -442,8 +488,7 @@ export default function OfferItemsEditor({
         showAll || search
           ? normalizeText(option.value).includes(search)
           : false
-      )
-      .slice(0, 20);
+      );
   }
 
   function placeholderFor(
@@ -456,12 +501,12 @@ export default function OfferItemsEditor({
       return 'Haz clic para ver las líneas disponibles';
     }
 
-    if (!catalog.subservice) {
+    if (!catalog.subservice && !currentService) {
       return 'Haz clic para ver los subservicios disponibles';
     }
 
     if (
-      optionsForCatalog(catalog).length > 0 &&
+      hasSelectablePackages(catalog) &&
       !catalog.productPackage
     ) {
       return 'Haz clic para ver las opciones disponibles';
@@ -471,14 +516,25 @@ export default function OfferItemsEditor({
       return 'Haz clic para ver la periodicidad';
     }
 
-    if (currentService && isAudit(currentService)) {
+    if (
+      currentService &&
+      (isAudit(currentService) ||
+        isTrainingNormSubservice(currentService))
+    ) {
       return 'Haz clic para ver las normas certificables';
+    }
+
+    if (currentService && isTrainingTopics(currentService)) {
+      return 'Haz clic para ver los temas disponibles';
+    }
+
+    if (currentService && isTraining(currentService)) {
+      return 'Haz clic para ver las normas y temas disponibles';
     }
 
     if (
       currentService &&
-      (isTraining(currentService) ||
-        isManagementSystem(currentService))
+      isManagementSystem(currentService)
     ) {
       return 'Haz clic para ver las normas disponibles';
     }
@@ -491,14 +547,36 @@ export default function OfferItemsEditor({
     const current = item.catalog || emptyCatalog();
 
     if (tag.type === 'service') {
+      const matchingByMain = activeServices.filter(
+        (service) =>
+          normalizeText(serviceMain(service)) ===
+          normalizeText(tag.value)
+      );
+      const uniqueSubservices = Array.from(
+        new Set(
+          matchingByMain
+            .map(serviceSubservice)
+            .filter(Boolean)
+        )
+      );
+      const autoService =
+        matchingByMain.length === 1 &&
+        (uniqueSubservices.length === 0 ||
+          normalizeText(tag.value) ===
+            normalizeText('Formación'))
+          ? matchingByMain[0]
+          : null;
+
       updateItem(index, {
-        service_id: '',
+        service_id: autoService?.id || '',
         norms: [],
         catalog: {
           ...current,
-          serviceId: '',
+          serviceId: autoService?.id || '',
           mainService: tag.value,
-          subservice: '',
+          subservice: autoService
+            ? serviceSubservice(autoService)
+            : '',
           productPackage: '',
           billingPeriod: '',
           norms: [],
@@ -516,17 +594,42 @@ export default function OfferItemsEditor({
             normalizeText(tag.value)
       );
 
+      const nextCatalogBase: CatalogSelection = {
+        ...current,
+        serviceId: matchingService?.id || '',
+        subservice: tag.value,
+        productPackage: '',
+        billingPeriod: '',
+        norms: [],
+        cycleComplete: false,
+      };
+      const packageValues =
+        packageValuesForCatalog(nextCatalogBase);
+      const redundantPackage =
+        packageValues.length === 1 &&
+        normalizeText(packageValues[0]) ===
+          normalizeText(tag.value)
+          ? packageValues[0]
+          : '';
+      const matchedOption = redundantPackage
+        ? optionsForCatalog(nextCatalogBase).find(
+            (itemOption) =>
+              normalizeText(itemOption.product_package || '') ===
+              normalizeText(redundantPackage)
+          )
+        : undefined;
+      const resolvedServiceId =
+        matchedOption?.service_id ||
+        matchingService?.id ||
+        '';
+
       updateItem(index, {
-        service_id: matchingService?.id || '',
+        service_id: resolvedServiceId,
         norms: [],
         catalog: {
-          ...current,
-          serviceId: matchingService?.id || '',
-          subservice: tag.value,
-          productPackage: '',
-          billingPeriod: '',
-          norms: [],
-          cycleComplete: false,
+          ...nextCatalogBase,
+          serviceId: resolvedServiceId,
+          productPackage: redundantPackage,
         },
       });
     }
@@ -762,75 +865,104 @@ export default function OfferItemsEditor({
               currentService?.requires_norm
           );
 
+        const searchField = (
+          <div
+            className={`flex min-h-[42px] flex-wrap items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1.5 ${
+              compactLayout ? 'min-w-0 flex-1' : ''
+            }`}
+          >
+            {tags.map((tag) => (
+              <span
+                key={`${tag.type}-${tag.value}`}
+                className="inline-flex items-center gap-1 rounded-full bg-mcqc-petrol px-2.5 py-1 text-xs font-medium text-white"
+              >
+                {tag.value}
+
+                <button
+                  type="button"
+                  onClick={() => removeTag(index, tag)}
+                  className="rounded-full hover:bg-white/20"
+                  title="Quitar"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            ))}
+
+            <input
+              value={query}
+              onFocus={(event) =>
+                handleFocus(index, event)
+              }
+              onBlur={() => {
+                window.setTimeout(() => {
+                  setFocusedIndex((current) =>
+                    current === index ? null : current
+                  );
+                }, 120);
+              }}
+              onChange={(event) =>
+                setQueries((current) => ({
+                  ...current,
+                  [index]: event.target.value,
+                }))
+              }
+              onKeyDown={(event) =>
+                handleKeyDown(event, index, suggestions)
+              }
+              placeholder={placeholderFor(item)}
+              className="min-w-[130px] flex-1 border-0 px-1 py-1 text-sm outline-none"
+            />
+          </div>
+        );
+
+        const deleteButton = (
+          <button
+            type="button"
+            onClick={() => removeItem(index)}
+            disabled={items.length === 1}
+            className={
+              compactLayout
+                ? 'inline-flex min-h-[42px] w-[42px] shrink-0 items-center justify-center rounded-lg text-rose-600 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-30'
+                : 'rounded-lg p-1.5 text-rose-600 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-30'
+            }
+            title="Eliminar línea"
+          >
+            <Trash2 className="h-4 w-4" />
+          </button>
+        );
+
         return (
           <div
             key={index}
             className="space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-3"
           >
-            <div className="flex justify-end">
-              <button
-                type="button"
-                onClick={() => removeItem(index)}
-                disabled={items.length === 1}
-                className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-30"
-                title="Eliminar línea"
-              >
-                <Trash2 className="h-4 w-4" />
-              </button>
-            </div>
+            {!compactLayout && (
+              <div className="flex justify-end">
+                {deleteButton}
+              </div>
+            )}
 
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-700">
                 Buscar servicio
               </label>
 
-              <div className="flex min-h-[42px] flex-wrap items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1.5">
-                {tags.map((tag) => (
-                  <span
-                    key={`${tag.type}-${tag.value}`}
-                    className="inline-flex items-center gap-1 rounded-full bg-mcqc-petrol px-2.5 py-1 text-xs font-medium text-white"
-                  >
-                    {tag.value}
-
-                    <button
-                      type="button"
-                      onClick={() => removeTag(index, tag)}
-                      className="rounded-full hover:bg-white/20"
-                      title="Quitar"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </span>
-                ))}
-
-                <input
-                  value={query}
-                  onFocus={(event) =>
-                    handleFocus(index, event)
-                  }
-                  onBlur={() => {
-                    window.setTimeout(() => {
-                      setFocusedIndex((current) =>
-                        current === index ? null : current
-                      );
-                    }, 120);
-                  }}
-                  onChange={(event) =>
-                    setQueries((current) => ({
-                      ...current,
-                      [index]: event.target.value,
-                    }))
-                  }
-                  onKeyDown={(event) =>
-                    handleKeyDown(event, index, suggestions)
-                  }
-                  placeholder={placeholderFor(item)}
-                  className="min-w-[130px] flex-1 border-0 px-1 py-1 text-sm outline-none"
-                />
-              </div>
+              {compactLayout ? (
+                <div className="flex items-stretch gap-2">
+                  {searchField}
+                  {deleteButton}
+                </div>
+              ) : (
+                searchField
+              )}
 
               {isFocused && suggestions.length > 0 && (
-                <div className="mt-1 flex flex-wrap gap-1.5 rounded-lg border border-slate-200 bg-white p-2 shadow-sm">
+                <div
+                  className={`mt-1 flex max-h-56 flex-wrap gap-1.5 overflow-y-auto rounded-lg border border-slate-200 bg-white p-2 shadow-sm ${
+                    compactLayout ? 'relative z-10' : ''
+                  }`}
+                >
                   {suggestions.map((suggestion) => (
                     <button
                       key={`${suggestion.type}-${suggestion.value}`}
@@ -850,10 +982,14 @@ export default function OfferItemsEditor({
 
             {canSelectNorms && (
               <p className="text-xs text-slate-600">
-                Normas seleccionadas:{' '}
+                {isTrainingTopics(currentService)
+                  ? 'Temas seleccionados: '
+                  : 'Normas seleccionadas: '}
                 {catalog.norms.length
                   ? catalog.norms.join(', ')
-                  : 'ninguna'}
+                  : isTrainingTopics(currentService)
+                    ? 'ninguno'
+                    : 'ninguna'}
               </p>
             )}
 

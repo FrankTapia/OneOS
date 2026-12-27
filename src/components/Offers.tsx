@@ -11,6 +11,7 @@ import { findDuplicateContactMessage } from '../lib/contacts';
 import {
   fmtDate,
   fmtPercent,
+  formatServiceLineDescription,
   nio,
   nioToUsd,
   todayISO,
@@ -22,14 +23,20 @@ import {
   COUNTRIES,
   formatRucInput,
   normalizeWhatsapp,
+  validateLegalNameFormat,
   validateRuc,
 } from '../lib/validators';
-import type { AppSettings, OfferOwner } from '../lib/settings';
+import {
+  FALLBACK_VOID_REASONS,
+  type AppSettings,
+  type OfferOwner,
+} from '../lib/settings';
 import type {
   Company,
   NormItem,
   ServiceCatalogOption,
   ServiceItem,
+  VoidReasonItem,
 } from '../lib/types';
 import ClientSearchInput from './ClientSearchInput';
 import DateInput from './DateInput';
@@ -44,12 +51,13 @@ import {
   ExternalLink,
   UserPlus,
   Building2,
-  Trash2,
+  Ban,
+  RotateCcw,
   LayoutGrid,
   List,
 } from 'lucide-react';
 
-type OfferStatus = 'pendiente' | 'en_revision' | 'enviada';
+type OfferStatus = 'pendiente' | 'en_revision' | 'enviada' | 'anulada';
 type Stage = 'seguimiento' | 'negociacion' | 'aprobado' | 'perdido';
 
 export interface OfferClient {
@@ -99,7 +107,18 @@ const OFFER_STATUS: Record<OfferStatus, string> = {
   pendiente: 'Pendiente',
   en_revision: 'En revisión',
   enviada: 'Enviada',
+  anulada: 'Anulada',
 };
+
+interface OfferItemRow {
+  offer_id: string;
+  service_id: string | null;
+  norms: string[] | null;
+  product_package: string | null;
+  billing_period: string | null;
+  cycle_complete: boolean | null;
+  sort_order: number | null;
+}
 
 const STAGES: Record<Stage, string> = {
   seguimiento: 'Seguimiento',
@@ -166,6 +185,10 @@ function validateOfferFlow(
   status: OfferStatus,
   stage: Stage
 ): string | null {
+  if (status === 'anulada') {
+    return 'Las ofertas anuladas no pueden cambiar de etapa.';
+  }
+
   if (
     (status === 'pendiente' || status === 'en_revision') &&
     stage !== 'seguimiento'
@@ -240,6 +263,7 @@ interface OffersProps {
   services: ServiceItem[];
   catalogOptions: ServiceCatalogOption[];
   norms: NormItem[];
+  voidReasons: VoidReasonItem[];
   departments: Record<string, string>;
   draftRequest?: OfferDraftRequest | null;
   onDataChanged: () => void;
@@ -253,6 +277,7 @@ export default function Offers({
   services,
   catalogOptions,
   norms,
+  voidReasons,
   departments,
   draftRequest,
   onDataChanged,
@@ -264,7 +289,21 @@ export default function Offers({
   const [pageError, setPageError] = useState<string | null>(null);
   const [wonCode, setWonCode] = useState<string | null>(null);
   const [draggedOfferId, setDraggedOfferId] = useState<string | null>(null);
-  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [voidingId, setVoidingId] = useState<string | null>(null);
+  const [voidTarget, setVoidTarget] = useState<Offer | null>(null);
+  const [voidReasonChoice, setVoidReasonChoice] = useState('');
+  const [voidReasonCustom, setVoidReasonCustom] = useState('');
+  const [voidError, setVoidError] = useState<string | null>(null);
+  const [reopeningId, setReopeningId] = useState<string | null>(null);
+  const [reopenTarget, setReopenTarget] = useState<Offer | null>(null);
+  const [reopenError, setReopenError] = useState<string | null>(null);
+  const activeVoidReasons = useMemo(() => {
+    const active = voidReasons.filter((item) => item.active);
+    return active.length ? active : FALLBACK_VOID_REASONS;
+  }, [voidReasons]);
+  const [offerItemsMap, setOfferItemsMap] = useState<Map<string, OfferItemRow[]>>(
+    new Map()
+  );
   const [viewMode, setViewMode] = useState<'kanban' | 'lista'>('kanban');
   const [collapsedStages, setCollapsedStages] = useState<Set<Stage>>(
     new Set(['aprobado', 'perdido'])
@@ -570,9 +609,15 @@ export default function Offers({
         })) as Offer[]
       );
     }
-    const { data: cs } = await supabase
-      .from('contact_people')
-      .select('id, first_name, last_name');
+    const [{ data: cs }, { data: itemRows }] = await Promise.all([
+      supabase.from('contact_people').select('id, first_name, last_name'),
+      supabase
+        .from('offer_items')
+        .select(
+          'offer_id, service_id, norms, product_package, billing_period, cycle_complete, sort_order'
+        )
+        .order('sort_order', { ascending: true }),
+    ]);
 
     setContactName(
       new Map<string, string>(
@@ -582,7 +627,48 @@ export default function Offers({
         ])
       )
     );
+
+    const grouped = new Map<string, OfferItemRow[]>();
+    for (const row of (itemRows || []) as OfferItemRow[]) {
+      const list = grouped.get(row.offer_id) || [];
+      list.push(row);
+      grouped.set(row.offer_id, list);
+    }
+    setOfferItemsMap(grouped);
     setLoading(false);
+  }
+
+  function describeOfferLines(offer: Offer): string[] {
+    const rows = offerItemsMap.get(offer.id) || [];
+    if (rows.length > 0) {
+      return rows
+        .map((row) => {
+          const svc = row.service_id
+            ? services.find((item) => item.id === row.service_id)
+            : undefined;
+          return formatServiceLineDescription({
+            serviceName: svc?.name || '',
+            mainService: svc?.main_service || svc?.category || '',
+            subservice: svc?.subservice || '',
+            productPackage: row.product_package,
+            billingPeriod: row.billing_period,
+            norms: Array.isArray(row.norms) ? row.norms : [],
+            cycleComplete: Boolean(row.cycle_complete),
+          });
+        })
+        .filter(Boolean);
+    }
+
+    const fallbackSvc = offer.service_id
+      ? services.find((item) => item.id === offer.service_id)
+      : undefined;
+    const fallbackLine = formatServiceLineDescription({
+      serviceName: fallbackSvc?.name || '',
+      mainService: fallbackSvc?.main_service || fallbackSvc?.category || '',
+      subservice: fallbackSvc?.subservice || '',
+      norms: offer.norms || [],
+    });
+    return fallbackLine ? [fallbackLine] : [];
   }
 
   function setField<K extends keyof FormState>(key: K, value: FormState[K]) {
@@ -749,9 +835,28 @@ export default function Offers({
         chosenService.main_service || chosenService.category || ''
       );
       const subNorm = normalizeCatalogText(chosenService.subservice || '');
+      const isTrainingTopicsLine =
+        mainNorm === 'formacion' &&
+        (subNorm === 'tema' ||
+          subNorm === 'temas' ||
+          subNorm === 'temas y normas');
       const requiresCertifiableNorms =
         mainNorm === 'auditoria' ||
-        (mainNorm === 'implementacion' && subNorm === 'sistema de gestion');
+        (mainNorm === 'implementacion' && subNorm === 'sistema de gestion') ||
+        (mainNorm === 'formacion' &&
+          (subNorm === 'auditores internos' || subNorm === 'interpretacion'));
+      const requiresNorms =
+        requiresCertifiableNorms ||
+        mainNorm === 'formacion' ||
+        Boolean(chosenService.requires_norms ?? chosenService.requires_norm);
+
+      if (requiresNorms && item.norms.length === 0) {
+        return setFormError(
+          isTrainingTopicsLine
+            ? `Selecciona al menos un tema en la línea ${lineNum}.`
+            : `Selecciona al menos una norma en la línea ${lineNum}.`
+        );
+      }
 
       if (requiresCertifiableNorms && item.norms.length > 0) {
         const nonCertifiable = item.norms.filter((normName) => {
@@ -993,14 +1098,28 @@ export default function Offers({
     }
   }
 
-  async function deleteOffer(offer: Offer) {
-    const confirmed = window.confirm(
-      `¿Eliminar la oferta ${offer.offer_code}?\n\nEsta acción no se puede deshacer.`
-    );
+  function openVoidOffer(offer: Offer) {
+    if (offer.status === 'anulada') return;
+    setVoidError(null);
+    setVoidReasonChoice(activeVoidReasons[0]?.label || '__otro__');
+    setVoidReasonCustom('');
+    setVoidTarget(offer);
+  }
 
-    if (!confirmed) return;
+  async function confirmVoidOffer() {
+    if (!voidTarget) return;
+    const offer = voidTarget;
+    const reason =
+      voidReasonChoice === '__otro__'
+        ? voidReasonCustom.trim()
+        : voidReasonChoice.trim();
+    if (!reason) {
+      setVoidError('Selecciona o escribe el motivo de anulación.');
+      return;
+    }
 
-    setDeletingId(offer.id);
+    setVoidingId(offer.id);
+    setVoidError(null);
     setPageError(null);
 
     const [ordersResult, prospectsResult] = await Promise.all([
@@ -1017,54 +1136,107 @@ export default function Offers({
     ]);
 
     if (ordersResult.error) {
-      setDeletingId(null);
-      setPageError(ordersResult.error.message);
+      setVoidingId(null);
+      setVoidError(ordersResult.error.message);
       return;
     }
 
     if (prospectsResult.error) {
-      setDeletingId(null);
-      setPageError(prospectsResult.error.message);
+      setVoidingId(null);
+      setVoidError(prospectsResult.error.message);
       return;
     }
 
     if (ordersResult.data && ordersResult.data.length > 0) {
-      setDeletingId(null);
-      setPageError(
-        'No se puede eliminar esta oferta porque ya tiene una operación relacionada.'
+      setVoidingId(null);
+      setVoidError(
+        'No se puede anular esta oferta porque ya tiene una operación relacionada.'
       );
       return;
     }
 
     if (prospectsResult.data && prospectsResult.data.length > 0) {
-      setDeletingId(null);
-      setPageError(
-        'No se puede eliminar esta oferta porque está vinculada a un prospecto.'
+      setVoidingId(null);
+      setVoidError(
+        'No se puede anular esta oferta porque está vinculada a un prospecto.'
       );
       return;
     }
 
-    const { error } = await supabase.from('offers').delete().eq('id', offer.id);
+    const note = `[ANULADA ${fmtDate(todayISO())}: ${reason}]`;
+    const nextObservations = offer.observations?.trim()
+      ? `${offer.observations.trim()}\n${note}`
+      : note;
 
-    setDeletingId(null);
+    const { error } = await supabase
+      .from('offers')
+      .update({
+        status: 'anulada',
+        observations: nextObservations,
+      })
+      .eq('id', offer.id);
+
+    setVoidingId(null);
 
     if (error) {
-      setPageError(
-        error.code === '23503'
-          ? 'No se puede eliminar esta oferta porque está vinculada a otro registro.'
+      setVoidError(
+        error.code === '23514'
+          ? 'La base de datos todavía no permite el estado "anulada" en ofertas. Ejecuta primero el SQL indicado para habilitarlo.'
           : error.message
       );
       return;
     }
 
+    setVoidTarget(null);
+    setVoidReasonChoice('');
+    setVoidReasonCustom('');
+    await loadOffers();
+  }
+
+  function openReopenOffer(offer: Offer) {
+    if (offer.status !== 'anulada') return;
+    setReopenError(null);
+    setReopenTarget(offer);
+  }
+
+  async function confirmReopenOffer() {
+    if (!reopenTarget) return;
+    const offer = reopenTarget;
+    setReopeningId(offer.id);
+    setReopenError(null);
+    setPageError(null);
+
+    const note = `[REABIERTA ${fmtDate(todayISO())}]`;
+    const nextObservations = offer.observations?.trim()
+      ? `${offer.observations.trim()}\n${note}`
+      : note;
+
+    const { error } = await supabase
+      .from('offers')
+      .update({
+        status: 'pendiente',
+        observations: nextObservations,
+      })
+      .eq('id', offer.id);
+
+    setReopeningId(null);
+
+    if (error) {
+      setReopenError(error.message);
+      return;
+    }
+
+    setReopenTarget(null);
     await loadOffers();
   }
 
   async function saveNewClient() {
     setMiniError(null);
-    const legal = ncLegal.trim();
+    const legal = ncLegal.trim().toUpperCase();
+    const trade = ncTrade.trim().toUpperCase();
     const ruc = ncRuc.trim().toUpperCase();
-    if (!legal) return setMiniError('Escribe la razón social.');
+    const legalMsg = validateLegalNameFormat(legal);
+    if (legalMsg) return setMiniError(legalMsg);
     const rucMsg = validateRuc(ruc, ncCountry);
     if (rucMsg) return setMiniError(rucMsg);
     const existing = clients.find((c) => c.ruc === ruc);
@@ -1078,7 +1250,7 @@ export default function Offers({
       .from('clients')
       .insert({
         legal_name: legal,
-        trade_name: ncTrade.trim() || null,
+        trade_name: trade || null,
         country: ncCountry,
         ruc,
       })
@@ -1248,7 +1420,9 @@ export default function Offers({
     });
   }, [filtered]);
 
-  const totalUsd = filtered.reduce((sum, o) => sum + o.subtotal_usd, 0);
+  const totalUsd = filtered
+    .filter((o) => o.status !== 'anulada')
+    .reduce((sum, o) => sum + o.subtotal_usd, 0);
 
   const ownerFilterNames = Array.from(
     new Set([...owners.map((o) => o.name), ...offers.map((o) => o.owner)])
@@ -1366,7 +1540,9 @@ export default function Offers({
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         {(Object.keys(STAGES) as Stage[]).map((s) => {
-          const list = offers.filter((o) => o.stage === s);
+          const list = offers.filter(
+            (o) => o.stage === s && o.status !== 'anulada'
+          );
           const total = list.reduce((sum, o) => sum + o.subtotal_usd, 0);
           const active = stageFilter === s;
           return (
@@ -1493,26 +1669,36 @@ export default function Offers({
 
           <div className="divide-y divide-slate-100">
             {sortedOffers.map((offer) => {
-              const briefDesc =
-                offer.description?.trim() ||
-                (offer.service_id ? serviceName.get(offer.service_id) || '' : '');
+              const serviceLines = describeOfferLines(offer);
+              const primaryLine = serviceLines[0] || '';
+              const extraLinesCount = Math.max(0, serviceLines.length - 1);
+              const scopeNote = offer.description?.trim() || '';
               const clientLabel = clientName.get(offer.client_id) || 'Cliente';
+              const isVoided = offer.status === 'anulada';
               const statusBadgeCls =
                 offer.status === 'enviada'
                   ? 'bg-emerald-100 text-emerald-700'
                   : offer.status === 'en_revision'
-                    ? 'bg-rose-100 text-rose-700'
-                    : 'bg-slate-100 text-slate-600';
+                    ? 'bg-amber-100 text-amber-700'
+                    : offer.status === 'anulada'
+                      ? 'bg-rose-100 text-rose-700'
+                      : 'bg-slate-100 text-slate-600';
 
               return (
                 <div
                   key={offer.id}
-                  className="hover:bg-slate-50/70 transition-colors"
+                  className={`transition-colors ${
+                    isVoided ? 'bg-slate-50/70 opacity-75' : 'hover:bg-slate-50/70'
+                  }`}
                 >
                   {/* Escritorio */}
                   <div className="hidden lg:grid lg:grid-cols-[110px_84px_1fr_125px_140px_130px_96px] gap-3 px-4 py-2.5 items-center text-sm">
                     <div className="min-w-0">
-                      <span className="font-mono font-semibold text-mcqc-dark">
+                      <span
+                        className={`font-mono font-semibold text-mcqc-dark ${
+                          isVoided ? 'line-through text-slate-400' : ''
+                        }`}
+                      >
                         {offer.offer_code}
                       </span>
                       <p className="text-[10px] font-medium text-slate-400 leading-tight">
@@ -1525,7 +1711,7 @@ export default function Offers({
 
                     <span
                       className={`text-xs font-mono tabular-nums ${
-                        isOlderThanOneMonth(offer.prepared_date)
+                        isOlderThanOneMonth(offer.prepared_date) && !isVoided
                           ? 'font-semibold text-rose-600'
                           : 'text-slate-500'
                       }`}
@@ -1537,21 +1723,32 @@ export default function Offers({
                       <p className="font-medium text-mcqc-dark truncate">
                         {clientLabel}
                       </p>
-                      {(briefDesc || (offer.norms && offer.norms.length > 0)) && (
-                        <p className="text-xs text-slate-500 truncate">
-                          {briefDesc}
-                          {offer.norms && offer.norms.length > 0 && (
-                            <span>
-                              {briefDesc ? ' · ' : ''}
-                              {offer.norms.join(', ')}
+                      {primaryLine && (
+                        <p
+                          className="text-xs text-slate-600 truncate"
+                          title={serviceLines.join('\n')}
+                        >
+                          {primaryLine}
+                          {extraLinesCount > 0 && (
+                            <span className="ml-1 text-mcqc-petrol font-medium">
+                              (+{extraLinesCount} más)
                             </span>
                           )}
+                        </p>
+                      )}
+                      {scopeNote && (
+                        <p className="text-[11px] text-slate-400 truncate italic">
+                          {scopeNote}
                         </p>
                       )}
                     </div>
 
                     <div className="text-right font-mono tabular-nums">
-                      <p className="text-sm font-semibold text-mcqc-dark leading-tight">
+                      <p
+                        className={`text-sm font-semibold leading-tight ${
+                          isVoided ? 'line-through text-slate-400' : 'text-mcqc-dark'
+                        }`}
+                      >
                         {usd(offer.subtotal_usd)}
                       </p>
                       <p className="text-[11px] text-slate-400 leading-tight">
@@ -1596,15 +1793,29 @@ export default function Offers({
                       >
                         <Pencil className="w-4 h-4" />
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => void deleteOffer(offer)}
-                        disabled={deletingId === offer.id}
-                        className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg disabled:opacity-50"
-                        title="Eliminar oferta"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                      {isVoided ? (
+                        <button
+                          type="button"
+                          onClick={() => openReopenOffer(offer)}
+                          disabled={reopeningId === offer.id}
+                          className="p-1.5 text-mcqc-petrol hover:bg-slate-100 rounded-lg disabled:opacity-50"
+                          title="Reabrir oferta"
+                          aria-label="Reabrir oferta"
+                        >
+                          <RotateCcw className="w-4 h-4" />
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => openVoidOffer(offer)}
+                          disabled={voidingId === offer.id}
+                          className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg disabled:cursor-not-allowed disabled:opacity-30"
+                          title="Anular oferta"
+                          aria-label="Anular oferta"
+                        >
+                          <Ban className="w-4 h-4" />
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -1612,7 +1823,11 @@ export default function Offers({
                   <div className="lg:hidden p-3.5 space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 text-sm min-w-0">
-                        <span className="font-mono font-semibold text-mcqc-dark">
+                        <span
+                          className={`font-mono font-semibold text-mcqc-dark ${
+                            isVoided ? 'line-through text-slate-400' : ''
+                          }`}
+                        >
                           {offer.offer_code}
                         </span>
                         <span className="text-[11px] text-slate-400">
@@ -1620,7 +1835,7 @@ export default function Offers({
                         </span>
                         <span
                           className={`text-xs font-mono tabular-nums ${
-                            isOlderThanOneMonth(offer.prepared_date)
+                            isOlderThanOneMonth(offer.prepared_date) && !isVoided
                               ? 'font-semibold text-rose-600'
                               : 'text-slate-500'
                           }`}
@@ -1648,15 +1863,29 @@ export default function Offers({
                         >
                           <Pencil className="w-4 h-4" />
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => void deleteOffer(offer)}
-                          disabled={deletingId === offer.id}
-                          className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg disabled:opacity-50"
-                          title="Eliminar oferta"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        {isVoided ? (
+                          <button
+                            type="button"
+                            onClick={() => openReopenOffer(offer)}
+                            disabled={reopeningId === offer.id}
+                            className="p-1.5 text-mcqc-petrol hover:bg-slate-100 rounded-lg disabled:opacity-50"
+                            title="Reabrir oferta"
+                            aria-label="Reabrir oferta"
+                          >
+                            <RotateCcw className="w-4 h-4" />
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => openVoidOffer(offer)}
+                            disabled={voidingId === offer.id}
+                            className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg disabled:cursor-not-allowed disabled:opacity-30"
+                            title="Anular oferta"
+                            aria-label="Anular oferta"
+                          >
+                            <Ban className="w-4 h-4" />
+                          </button>
+                        )}
                       </div>
                     </div>
 
@@ -1665,20 +1894,31 @@ export default function Offers({
                         <p className="text-sm font-medium text-mcqc-dark truncate">
                           {clientLabel}
                         </p>
-                        {(briefDesc || (offer.norms && offer.norms.length > 0)) && (
-                          <p className="text-xs text-slate-500 truncate">
-                            {briefDesc}
-                            {offer.norms && offer.norms.length > 0 && (
-                              <span>
-                                {briefDesc ? ' · ' : ''}
-                                {offer.norms.join(', ')}
+                        {primaryLine && (
+                          <p
+                            className="text-xs text-slate-600 truncate"
+                            title={serviceLines.join('\n')}
+                          >
+                            {primaryLine}
+                            {extraLinesCount > 0 && (
+                              <span className="ml-1 text-mcqc-petrol font-medium">
+                                (+{extraLinesCount} más)
                               </span>
                             )}
                           </p>
                         )}
+                        {scopeNote && (
+                          <p className="text-[11px] text-slate-400 truncate italic">
+                            {scopeNote}
+                          </p>
+                        )}
                       </div>
                       <div className="text-right font-mono tabular-nums shrink-0">
-                        <p className="text-sm font-bold text-mcqc-dark">
+                        <p
+                          className={`text-sm font-bold ${
+                            isVoided ? 'line-through text-slate-400' : 'text-mcqc-dark'
+                          }`}
+                        >
                           {usd(offer.subtotal_usd)}
                         </p>
                         <p className="text-[11px] text-slate-400">
@@ -1723,10 +1963,9 @@ export default function Offers({
               (offer) => offer.stage === stage
             );
 
-            const stageUsd = stageOffers.reduce(
-              (sum, offer) => sum + offer.subtotal_usd,
-              0
-            );
+            const stageUsd = stageOffers
+              .filter((offer) => offer.status !== 'anulada')
+              .reduce((sum, offer) => sum + offer.subtotal_usd, 0);
 
             return (
               <section
@@ -1778,14 +2017,20 @@ export default function Offers({
                     collapsedStages.has(stage) ? (
                       <article
                         key={offer.id}
-                        draggable
-                        onDragStart={() => setDraggedOfferId(offer.id)}
+                        draggable={offer.status !== 'anulada'}
+                        onDragStart={() => {
+                          if (offer.status !== 'anulada') setDraggedOfferId(offer.id);
+                        }}
                         onDragEnd={() => setDraggedOfferId(null)}
-                        className="cursor-grab rounded-xl border border-slate-200 bg-white p-3 shadow-sm active:cursor-grabbing"
+                        className={`rounded-xl border border-slate-200 p-3 shadow-sm ${
+                          offer.status === 'anulada'
+                            ? 'bg-slate-50 opacity-75'
+                            : 'cursor-grab bg-white active:cursor-grabbing'
+                        }`}
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
-                            <p className="font-mono text-sm font-bold text-mcqc-dark">
+                            <p className={`font-mono text-sm font-bold ${offer.status === 'anulada' ? 'line-through text-slate-400' : 'text-mcqc-dark'}`}>
                               {offer.offer_code}
                               <span className="ml-2 text-xs font-normal text-slate-500">
                                 {offer.company} · {fmtDate(offer.prepared_date)}
@@ -1807,37 +2052,58 @@ export default function Offers({
                               <Pencil className="h-4 w-4" />
                             </button>
 
-                            <button
-                              type="button"
-                              onClick={() => void deleteOffer(offer)}
-                              disabled={deletingId === offer.id}
-                              className="rounded-lg p-2 text-rose-600 hover:bg-rose-50 disabled:opacity-50"
-                              title="Eliminar oferta"
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </button>
+                            {offer.status === 'anulada' ? (
+                              <button
+                                type="button"
+                                onClick={() => openReopenOffer(offer)}
+                                disabled={reopeningId === offer.id}
+                                className="rounded-lg p-2 text-mcqc-petrol hover:bg-slate-100 disabled:opacity-50"
+                                title="Reabrir oferta"
+                                aria-label="Reabrir oferta"
+                              >
+                                <RotateCcw className="h-4 w-4" />
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => openVoidOffer(offer)}
+                                disabled={voidingId === offer.id}
+                                className="rounded-lg p-2 text-rose-600 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-30"
+                                title="Anular oferta"
+                                aria-label="Anular oferta"
+                              >
+                                <Ban className="h-4 w-4" />
+                              </button>
+                            )}
                           </div>
                         </div>
 
-                        <p className="mt-2 font-mono text-sm font-semibold text-mcqc-dark">
+                        <p className={`mt-2 font-mono text-sm font-semibold ${offer.status === 'anulada' ? 'line-through text-slate-400' : 'text-mcqc-dark'}`}>
                           {usd(offer.subtotal_usd)}
                         </p>
                       </article>
                     ) : (
                       <article
                         key={offer.id}
-                        draggable
-                        onDragStart={() => setDraggedOfferId(offer.id)}
+                        draggable={offer.status !== 'anulada'}
+                        onDragStart={() => {
+                          if (offer.status !== 'anulada') setDraggedOfferId(offer.id);
+                        }}
                         onDragEnd={() => setDraggedOfferId(null)}
-                        className="cursor-grab rounded-xl border border-slate-200 bg-white p-3 shadow-sm active:cursor-grabbing"
+                        className={`rounded-xl border border-slate-200 p-3 shadow-sm ${
+                          offer.status === 'anulada'
+                            ? 'bg-slate-50 opacity-75'
+                            : 'cursor-grab bg-white active:cursor-grabbing'
+                        }`}
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
-                            <p className="font-mono text-sm font-bold text-mcqc-dark">
+                            <p className={`font-mono text-sm font-bold ${offer.status === 'anulada' ? 'line-through text-slate-400' : 'text-mcqc-dark'}`}>
                               {offer.offer_code}
                               <span
                                 className={`ml-2 text-xs ${
-                                  isOlderThanOneMonth(offer.prepared_date)
+                                  isOlderThanOneMonth(offer.prepared_date) &&
+                                  offer.status !== 'anulada'
                                     ? 'font-semibold text-rose-600'
                                     : 'font-normal text-slate-500'
                                 }`}
@@ -1855,8 +2121,10 @@ export default function Offers({
                                 offer.status === 'enviada'
                                   ? 'bg-emerald-100 text-emerald-700'
                                   : offer.status === 'en_revision'
-                                    ? 'bg-rose-100 text-rose-700'
-                                    : 'bg-slate-100 text-slate-600'
+                                    ? 'bg-amber-100 text-amber-700'
+                                    : offer.status === 'anulada'
+                                      ? 'bg-rose-100 text-rose-700'
+                                      : 'bg-slate-100 text-slate-600'
                               }`}
                             >
                               {OFFER_STATUS[offer.status]}
@@ -1873,15 +2141,29 @@ export default function Offers({
                               <Pencil className="h-4 w-4" />
                             </button>
 
-                            <button
-                              type="button"
-                              onClick={() => void deleteOffer(offer)}
-                              disabled={deletingId === offer.id}
-                              className="rounded-lg p-2 text-rose-600 hover:bg-rose-50 disabled:opacity-50"
-                              title="Eliminar oferta"
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </button>
+                            {offer.status === 'anulada' ? (
+                              <button
+                                type="button"
+                                onClick={() => openReopenOffer(offer)}
+                                disabled={reopeningId === offer.id}
+                                className="rounded-lg p-2 text-mcqc-petrol hover:bg-slate-100 disabled:opacity-50"
+                                title="Reabrir oferta"
+                                aria-label="Reabrir oferta"
+                              >
+                                <RotateCcw className="h-4 w-4" />
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => openVoidOffer(offer)}
+                                disabled={voidingId === offer.id}
+                                className="rounded-lg p-2 text-rose-600 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-30"
+                                title="Anular oferta"
+                                aria-label="Anular oferta"
+                              >
+                                <Ban className="h-4 w-4" />
+                              </button>
+                            )}
                           </div>
                         </div>
 
@@ -2056,11 +2338,13 @@ export default function Offers({
                 }
                 className={`${inputCls} bg-white`}
               >
-                {(Object.keys(OFFER_STATUS) as OfferStatus[]).map((k) => (
-                  <option key={k} value={k}>
-                    {OFFER_STATUS[k]}
-                  </option>
-                ))}
+                {(Object.keys(OFFER_STATUS) as OfferStatus[])
+                  .filter((k) => k !== 'anulada' || form.status === 'anulada')
+                  .map((k) => (
+                    <option key={k} value={k}>
+                      {OFFER_STATUS[k]}
+                    </option>
+                  ))}
               </select>
             </div>
             <div>
@@ -2104,7 +2388,7 @@ export default function Offers({
                 clients={clients}
                 value={form.client_id}
                 onChange={selectClient}
-                placeholder="Buscar cliente por nombre o RUC (o deja vacío)..."
+                placeholder="Buscar cliente por nombre o RUC"
               />
             </div>
 
@@ -2161,12 +2445,21 @@ export default function Offers({
               {miniError && (
                 <p className="text-xs text-rose-700">{miniError}</p>
               )}
-              <input
-                placeholder="Razón social *"
-                value={ncLegal}
-                onChange={(e) => setNcLegal(e.target.value)}
-                className={inputCls}
-              />
+              <div className="space-y-1">
+                <input
+                  placeholder="Razón social * (ej: EMPRESA, S. A.)"
+                  value={ncLegal}
+                  onChange={(e) => setNcLegal(e.target.value.toUpperCase())}
+                  className={`${inputCls} uppercase`}
+                />
+                <p className="text-[11px] text-slate-500">
+                  Solo mayúsculas. Para S. A. usa el formato exacto:{' '}
+                  <span className="font-mono font-medium text-slate-700">
+                    EMPRESA, S. A.
+                  </span>{' '}
+                  (coma, espacio, S., espacio, A.).
+                </p>
+              </div>
               <div className="grid grid-cols-2 gap-2">
                 <select
                   value={ncCountry}
@@ -2194,14 +2487,14 @@ export default function Offers({
                   onChange={(e) =>
                     setNcRuc(formatRucInput(e.target.value, ncCountry))
                   }
-                  className={`${inputCls} font-mono`}
+                  className={`${inputCls} font-mono uppercase`}
                 />
               </div>
               <input
                 placeholder="Nombre comercial"
                 value={ncTrade}
-                onChange={(e) => setNcTrade(e.target.value)}
-                className={inputCls}
+                onChange={(e) => setNcTrade(e.target.value.toUpperCase())}
+                className={`${inputCls} uppercase`}
               />
               <div className="flex justify-end">
                 <button
@@ -2287,6 +2580,7 @@ export default function Offers({
               norms={norms}
               rate={previewRate}
               inputClassName={inputCls}
+              compactLayout
               onChange={(items) => setField('items', items)}
             />
             {loadingItems && (
@@ -2418,6 +2712,123 @@ export default function Offers({
             </button>
           </div>
         </form>
+      </Modal>
+
+      <Modal
+        open={Boolean(voidTarget)}
+        onClose={() => {
+          if (!voidingId) setVoidTarget(null);
+        }}
+        title="Anular oferta"
+        maxWidth="sm"
+      >
+        <div className="space-y-4">
+          <p className="text-sm text-slate-700">
+            ¿Deseas anular la oferta{' '}
+            <span className="font-mono font-semibold text-mcqc-dark">
+              {voidTarget?.offer_code}
+            </span>
+            ? Su número consecutivo se conservará y no se volverá a usar.
+          </p>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-700">
+              Motivo de anulación *
+            </label>
+            <select
+              required
+              value={voidReasonChoice}
+              onChange={(e) => setVoidReasonChoice(e.target.value)}
+              className={`${inputCls} bg-white`}
+            >
+              {activeVoidReasons.map((vr) => (
+                <option key={vr.id} value={vr.label}>
+                  {vr.label}
+                </option>
+              ))}
+              <option value="__otro__">Otro (escribir)</option>
+            </select>
+          </div>
+          {voidReasonChoice === '__otro__' && (
+            <input
+              required
+              placeholder="Describe el motivo *"
+              value={voidReasonCustom}
+              onChange={(e) => setVoidReasonCustom(e.target.value)}
+              className={inputCls}
+            />
+          )}
+
+          {voidError && (
+            <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">
+              {voidError}
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              disabled={Boolean(voidingId)}
+              onClick={() => setVoidTarget(null)}
+              className="rounded-lg bg-slate-100 px-4 py-2 text-sm text-slate-700 hover:bg-slate-200 disabled:opacity-50"
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              disabled={Boolean(voidingId)}
+              onClick={() => void confirmVoidOffer()}
+              className="rounded-lg bg-rose-600 px-4 py-2 text-sm font-medium text-white hover:bg-rose-700 disabled:opacity-50"
+            >
+              {voidingId ? 'Anulando...' : 'Anular oferta'}
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      <Modal
+        open={Boolean(reopenTarget)}
+        onClose={() => {
+          if (!reopeningId) setReopenTarget(null);
+        }}
+        title="Reabrir oferta"
+        maxWidth="sm"
+      >
+        <div className="space-y-4">
+          <p className="text-sm text-slate-700">
+            ¿Deseas volver a abrir la oferta{' '}
+            <span className="font-mono font-semibold text-mcqc-dark">
+              {reopenTarget?.offer_code}
+            </span>
+            ? Volverá al estado <strong>Pendiente</strong> conservando su
+            mismo número consecutivo y se dejará nota en observaciones.
+          </p>
+
+          {reopenError && (
+            <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">
+              {reopenError}
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              disabled={Boolean(reopeningId)}
+              onClick={() => setReopenTarget(null)}
+              className="rounded-lg bg-slate-100 px-4 py-2 text-sm text-slate-700 hover:bg-slate-200 disabled:opacity-50"
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              disabled={Boolean(reopeningId)}
+              onClick={() => void confirmReopenOffer()}
+              className="rounded-lg bg-mcqc-petrol px-4 py-2 text-sm font-medium text-white hover:bg-mcqc-dark disabled:opacity-50"
+            >
+              {reopeningId ? 'Reabriendo...' : 'Reabrir oferta'}
+            </button>
+          </div>
+        </div>
       </Modal>
     </div>
   );

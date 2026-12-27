@@ -15,6 +15,10 @@ import {
   Ban,
   Briefcase,
   Check,
+  ChevronDown,
+  ChevronRight,
+  Eye,
+  EyeOff,
   ListChecks,
   Package,
   Pencil,
@@ -25,6 +29,25 @@ import {
   Users,
   X,
 } from 'lucide-react';
+
+type AdminSectionKey =
+  | 'params'
+  | 'services'
+  | 'options'
+  | 'norms'
+  | 'departments'
+  | 'voidReasons'
+  | 'users';
+
+const ALL_SECTIONS_CLOSED: Record<AdminSectionKey, boolean> = {
+  params: false,
+  services: false,
+  options: false,
+  norms: false,
+  departments: false,
+  voidReasons: false,
+  users: false,
+};
 
 interface AdminProps {
   settings: AppSettings;
@@ -118,6 +141,32 @@ export default function Admin({
     'w-full rounded-lg border border-slate-200 px-3 py-2 text-sm';
 
   const blocked = settings.fromFallback;
+
+  const [openSections, setOpenSections] = useState<
+    Record<AdminSectionKey, boolean>
+  >(ALL_SECTIONS_CLOSED);
+
+  const anySectionOpen = Object.values(openSections).some(Boolean);
+
+  function toggleSection(key: AdminSectionKey) {
+    setOpenSections((current) => ({
+      ...current,
+      [key]: !current[key],
+    }));
+  }
+
+  function toggleAllSections() {
+    const nextValue = !anySectionOpen;
+    setOpenSections({
+      params: nextValue,
+      services: nextValue,
+      options: nextValue,
+      norms: nextValue,
+      departments: nextValue,
+      voidReasons: nextValue,
+      users: nextValue,
+    });
+  }
 
   // ---------------------------------------------------------------------------
   // 1. Parámetros económicos
@@ -257,6 +306,8 @@ export default function Admin({
     Record<string, ServiceDraft>
   >({});
 
+  const [showInactiveServices, setShowInactiveServices] = useState(false);
+
   const orderedServices = useMemo(() => {
     return [...services].sort(
       (a, b) =>
@@ -265,11 +316,24 @@ export default function Admin({
     );
   }, [services]);
 
+  const inactiveServicesCount = useMemo(
+    () => orderedServices.filter((service) => !service.active).length,
+    [orderedServices]
+  );
+
+  const visibleServices = useMemo(
+    () =>
+      showInactiveServices
+        ? orderedServices
+        : orderedServices.filter((service) => service.active),
+    [orderedServices, showInactiveServices]
+  );
+
   const mainServices = useMemo(() => {
     const seen = new Set<string>();
     const list: string[] = [];
 
-    for (const service of orderedServices) {
+    for (const service of visibleServices) {
       const main =
         resolveMainService(service) || 'Sin línea principal';
       if (!seen.has(main)) {
@@ -279,7 +343,7 @@ export default function Admin({
     }
 
     return list;
-  }, [orderedServices]);
+  }, [visibleServices]);
 
   const mainServiceSuggestions = useMemo(() => {
     const seen = new Set<string>();
@@ -485,7 +549,7 @@ export default function Admin({
   ) {
     const targetMain =
       resolveMainService(service) || 'Sin línea principal';
-    const group = orderedServices.filter(
+    const group = visibleServices.filter(
       (item) =>
         (resolveMainService(item) || 'Sin línea principal') ===
         targetMain
@@ -1284,29 +1348,54 @@ export default function Admin({
 
   return (
     <div className="space-y-5">
-      <header>
-        <h1 className="flex items-center gap-2 text-2xl font-bold text-mcqc-dark">
-          <Settings className="h-6 w-6" />
-          Administración
-        </h1>
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="flex items-center gap-2 text-2xl font-bold text-mcqc-dark">
+            <Settings className="h-6 w-6" />
+            Administración
+          </h1>
 
-        <p className="text-sm text-slate-500">
-          Configura parámetros, catálogo, usuarios y opciones
-          del sistema.
-        </p>
+          <p className="text-sm text-slate-500">
+            Configura parámetros, catálogo, usuarios y opciones
+            del sistema.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={toggleAllSections}
+          className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+        >
+          {anySectionOpen ? 'Contraer todo' : 'Expandir todo'}
+        </button>
       </header>
 
       {/* 1. Parámetros económicos */}
-      <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-5">
-        <div>
-          <h2 className="text-base font-bold text-mcqc-dark">
-            1. Parámetros económicos
-          </h2>
+      <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+        <button
+          type="button"
+          onClick={() => toggleSection('params')}
+          aria-expanded={openSections.params}
+          className="flex w-full items-center justify-between gap-3 px-5 py-4 text-left transition-colors hover:bg-slate-50"
+        >
+          <div className="min-w-0">
+            <h2 className="text-base font-bold text-mcqc-dark">
+              1. Parámetros económicos
+            </h2>
 
-          <p className="text-xs text-slate-500">
-            Aplican a ofertas y facturas nuevas.
-          </p>
-        </div>
+            <p className="text-xs text-slate-500">
+              Aplican a ofertas y facturas nuevas.
+            </p>
+          </div>
+          {openSections.params ? (
+            <ChevronDown className="h-5 w-5 shrink-0 text-slate-400" />
+          ) : (
+            <ChevronRight className="h-5 w-5 shrink-0 text-slate-400" />
+          )}
+        </button>
+
+        {openSections.params && (
+          <div className="space-y-4 border-t border-slate-100 p-5">
 
         {paramError && (
           <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">
@@ -1376,22 +1465,39 @@ export default function Admin({
             </button>
           </div>
         </form>
+          </div>
+        )}
       </section>
 
       {/* 2. Catálogo de servicios */}
-      <section className="space-y-5 rounded-xl border border-slate-200 bg-white p-5">
-        <div>
-          <h2 className="flex items-center gap-2 text-base font-bold text-mcqc-dark">
-            <Briefcase className="h-4 w-4" />
-            2. Catálogo de servicios
-          </h2>
+      <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+        <button
+          type="button"
+          onClick={() => toggleSection('services')}
+          aria-expanded={openSections.services}
+          className="flex w-full items-center justify-between gap-3 px-5 py-4 text-left transition-colors hover:bg-slate-50"
+        >
+          <div className="min-w-0">
+            <h2 className="flex items-center gap-2 text-base font-bold text-mcqc-dark">
+              <Briefcase className="h-4 w-4" />
+              2. Catálogo de servicios
+            </h2>
 
-          <p className="text-xs text-slate-500">
-            Se utiliza en Ofertas, Prospectos, Facturación y
-            Proyectos. Los registros anteriores conservan sus
-            identificadores.
-          </p>
-        </div>
+            <p className="text-xs text-slate-500">
+              Se utiliza en Ofertas, Prospectos, Facturación y
+              Proyectos. Los registros anteriores conservan sus
+              identificadores.
+            </p>
+          </div>
+          {openSections.services ? (
+            <ChevronDown className="h-5 w-5 shrink-0 text-slate-400" />
+          ) : (
+            <ChevronRight className="h-5 w-5 shrink-0 text-slate-400" />
+          )}
+        </button>
+
+        {openSections.services && (
+          <div className="space-y-5 border-t border-slate-100 p-5">
 
         {serviceError && (
           <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">
@@ -1411,9 +1517,37 @@ export default function Admin({
           ))}
         </datalist>
 
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs text-slate-500">
+            Mostrando {visibleServices.length} de {orderedServices.length} servicios
+            {inactiveServicesCount > 0 && !showInactiveServices
+              ? ` (${inactiveServicesCount} inactivos ocultos)`
+              : ''}
+          </p>
+
+          {inactiveServicesCount > 0 && (
+            <button
+              type="button"
+              onClick={() =>
+                setShowInactiveServices((current) => !current)
+              }
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              {showInactiveServices ? (
+                <EyeOff className="h-3.5 w-3.5" />
+              ) : (
+                <Eye className="h-3.5 w-3.5" />
+              )}
+              {showInactiveServices
+                ? `Ocultar inactivos (${inactiveServicesCount})`
+                : `Mostrar inactivos (${inactiveServicesCount})`}
+            </button>
+          )}
+        </div>
+
         <div className="space-y-2">
           {mainServices.map((mainService) => {
-            const group = orderedServices.filter(
+            const group = visibleServices.filter(
               (service) =>
                 (resolveMainService(service) ||
                   'Sin línea principal') === mainService
@@ -1759,22 +1893,39 @@ export default function Admin({
             </button>
           </div>
         </form>
+          </div>
+        )}
       </section>
 
       {/* 3. Opciones de paquetes y periodicidad */}
-      <section className="space-y-5 rounded-xl border border-slate-200 bg-white p-5">
-        <div>
-          <h2 className="flex items-center gap-2 text-base font-bold text-mcqc-dark">
-            <Package className="h-4 w-4" />
-            3. Opciones de paquetes y periodicidad
-          </h2>
+      <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+        <button
+          type="button"
+          onClick={() => toggleSection('options')}
+          aria-expanded={openSections.options}
+          className="flex w-full items-center justify-between gap-3 px-5 py-4 text-left transition-colors hover:bg-slate-50"
+        >
+          <div className="min-w-0">
+            <h2 className="flex items-center gap-2 text-base font-bold text-mcqc-dark">
+              <Package className="h-4 w-4" />
+              3. Opciones de paquetes y periodicidad
+            </h2>
 
-          <p className="text-xs text-slate-500">
-            Configura productos, paquetes y periodicidades por
-            servicio. Cada opción debe incluir al menos un
-            producto/paquete o una periodicidad.
-          </p>
-        </div>
+            <p className="text-xs text-slate-500">
+              Configura productos, paquetes y periodicidades por
+              servicio. Cada opción debe incluir al menos un
+              producto/paquete o una periodicidad.
+            </p>
+          </div>
+          {openSections.options ? (
+            <ChevronDown className="h-5 w-5 shrink-0 text-slate-400" />
+          ) : (
+            <ChevronRight className="h-5 w-5 shrink-0 text-slate-400" />
+          )}
+        </button>
+
+        {openSections.options && (
+          <div className="space-y-5 border-t border-slate-100 p-5">
 
         {optionError && (
           <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">
@@ -2115,21 +2266,38 @@ export default function Admin({
             </button>
           </div>
         </form>
+          </div>
+        )}
       </section>
 
       {/* 4. Normas y temas */}
-      <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-5">
-        <div>
-          <h2 className="flex items-center gap-2 text-base font-bold text-mcqc-dark">
-            <ListChecks className="h-4 w-4" />
-            4. Normas y temas
-          </h2>
+      <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+        <button
+          type="button"
+          onClick={() => toggleSection('norms')}
+          aria-expanded={openSections.norms}
+          className="flex w-full items-center justify-between gap-3 px-5 py-4 text-left transition-colors hover:bg-slate-50"
+        >
+          <div className="min-w-0">
+            <h2 className="flex items-center gap-2 text-base font-bold text-mcqc-dark">
+              <ListChecks className="h-4 w-4" />
+              4. Normas y temas
+            </h2>
 
-          <p className="text-xs text-slate-500">
-            Define qué normas pueden aparecer en el catálogo y si
-            son certificables.
-          </p>
-        </div>
+            <p className="text-xs text-slate-500">
+              Define qué normas pueden aparecer en el catálogo y si
+              son certificables.
+            </p>
+          </div>
+          {openSections.norms ? (
+            <ChevronDown className="h-5 w-5 shrink-0 text-slate-400" />
+          ) : (
+            <ChevronRight className="h-5 w-5 shrink-0 text-slate-400" />
+          )}
+        </button>
+
+        {openSections.norms && (
+          <div className="space-y-4 border-t border-slate-100 p-5">
 
         {normError && (
           <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">
@@ -2220,20 +2388,37 @@ export default function Admin({
             {savingNorm ? 'Guardando...' : 'Agregar'}
           </button>
         </form>
+          </div>
+        )}
       </section>
 
       {/* 5. Departamentos de contactos */}
-      <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-5">
-        <div>
-          <h2 className="flex items-center gap-2 text-base font-bold text-mcqc-dark">
-            <Users className="h-4 w-4" />
-            5. Departamentos de contactos
-          </h2>
+      <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+        <button
+          type="button"
+          onClick={() => toggleSection('departments')}
+          aria-expanded={openSections.departments}
+          className="flex w-full items-center justify-between gap-3 px-5 py-4 text-left transition-colors hover:bg-slate-50"
+        >
+          <div className="min-w-0">
+            <h2 className="flex items-center gap-2 text-base font-bold text-mcqc-dark">
+              <Users className="h-4 w-4" />
+              5. Departamentos de contactos
+            </h2>
 
-          <p className="text-xs text-slate-500">
-            Agrega, edita o desactiva departamentos.
-          </p>
-        </div>
+            <p className="text-xs text-slate-500">
+              Agrega, edita o desactiva departamentos.
+            </p>
+          </div>
+          {openSections.departments ? (
+            <ChevronDown className="h-5 w-5 shrink-0 text-slate-400" />
+          ) : (
+            <ChevronRight className="h-5 w-5 shrink-0 text-slate-400" />
+          )}
+        </button>
+
+        {openSections.departments && (
+          <div className="space-y-4 border-t border-slate-100 p-5">
 
         {departmentError && (
           <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">
@@ -2348,20 +2533,37 @@ export default function Admin({
             </p>
           )}
         </div>
+          </div>
+        )}
       </section>
 
       {/* 6. Motivos de anulación */}
-      <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-5">
-        <div>
-          <h2 className="flex items-center gap-2 text-base font-bold text-mcqc-dark">
-            <Ban className="h-4 w-4 text-rose-600" />
-            6. Motivos de anulación
-          </h2>
+      <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+        <button
+          type="button"
+          onClick={() => toggleSection('voidReasons')}
+          aria-expanded={openSections.voidReasons}
+          className="flex w-full items-center justify-between gap-3 px-5 py-4 text-left transition-colors hover:bg-slate-50"
+        >
+          <div className="min-w-0">
+            <h2 className="flex items-center gap-2 text-base font-bold text-mcqc-dark">
+              <Ban className="h-4 w-4 text-rose-600" />
+              6. Motivos de anulación
+            </h2>
 
-          <p className="text-xs text-slate-500">
-            Opciones usadas al anular facturas o recibos.
-          </p>
-        </div>
+            <p className="text-xs text-slate-500">
+              Opciones usadas al anular ofertas, facturas o recibos.
+            </p>
+          </div>
+          {openSections.voidReasons ? (
+            <ChevronDown className="h-5 w-5 shrink-0 text-slate-400" />
+          ) : (
+            <ChevronRight className="h-5 w-5 shrink-0 text-slate-400" />
+          )}
+        </button>
+
+        {openSections.voidReasons && (
+          <div className="space-y-4 border-t border-slate-100 p-5">
 
         {voidReasonError && (
           <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">
@@ -2424,20 +2626,37 @@ export default function Admin({
             Agregar
           </button>
         </form>
+          </div>
+        )}
       </section>
 
       {/* 7. Usuarios y accesos */}
-      <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-5">
-        <div>
-          <h2 className="flex items-center gap-2 text-base font-bold text-mcqc-dark">
-            <ShieldCheck className="h-4 w-4" />
-            7. Usuarios y accesos
-          </h2>
+      <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+        <button
+          type="button"
+          onClick={() => toggleSection('users')}
+          aria-expanded={openSections.users}
+          className="flex w-full items-center justify-between gap-3 px-5 py-4 text-left transition-colors hover:bg-slate-50"
+        >
+          <div className="min-w-0">
+            <h2 className="flex items-center gap-2 text-base font-bold text-mcqc-dark">
+              <ShieldCheck className="h-4 w-4" />
+              7. Usuarios y accesos
+            </h2>
 
-          <p className="text-xs text-slate-500">
-            Configura responsables, roles y estado de los usuarios.
-          </p>
-        </div>
+            <p className="text-xs text-slate-500">
+              Configura responsables, roles y estado de los usuarios.
+            </p>
+          </div>
+          {openSections.users ? (
+            <ChevronDown className="h-5 w-5 shrink-0 text-slate-400" />
+          ) : (
+            <ChevronRight className="h-5 w-5 shrink-0 text-slate-400" />
+          )}
+        </button>
+
+        {openSections.users && (
+          <div className="space-y-4 border-t border-slate-100 p-5">
 
         {userError && (
           <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">
@@ -2528,6 +2747,8 @@ export default function Admin({
             </p>
           )}
         </div>
+          </div>
+        )}
       </section>
 
       {/* Modal cambio de tipo de cambio */}
