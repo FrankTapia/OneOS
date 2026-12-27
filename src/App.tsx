@@ -9,6 +9,7 @@ import {
   FALLBACK_OWNERS,
   FALLBACK_SETTINGS,
   FALLBACK_VOID_REASONS,
+  fetchCatalogOptions,
   fetchIsAdmin,
   fetchNorms,
   fetchOwners,
@@ -23,6 +24,7 @@ import {
   type Client,
   type Company,
   type NormItem,
+  type ServiceCatalogOption,
   type ServiceItem,
   type VoidReasonItem,
 } from './lib/types';
@@ -65,6 +67,9 @@ export default function App() {
   const [owners, setOwners] =
     useState<OfferOwner[]>(FALLBACK_OWNERS);
   const [services, setServices] = useState<ServiceItem[]>([]);
+  const [catalogOptions, setCatalogOptions] = useState<
+    ServiceCatalogOption[]
+  >([]);
   const [norms, setNorms] = useState<NormItem[]>([]);
   const [voidReasons, setVoidReasons] =
     useState<VoidReasonItem[]>(FALLBACK_VOID_REASONS);
@@ -127,6 +132,7 @@ export default function App() {
       settingsResult,
       ownersResult,
       servicesResult,
+      catalogOptionsResult,
       normsResult,
       voidReasonsResult,
       adminResult,
@@ -135,6 +141,7 @@ export default function App() {
       fetchSettings(),
       fetchOwners(),
       fetchServices(),
+      fetchCatalogOptions(),
       fetchNorms(),
       fetchVoidReasons(),
       fetchIsAdmin(userId),
@@ -149,6 +156,7 @@ export default function App() {
     setSettings(settingsResult ?? FALLBACK_SETTINGS);
     setOwners(ownersResult ?? FALLBACK_OWNERS);
     setServices(servicesResult ?? []);
+    setCatalogOptions(catalogOptionsResult ?? []);
     setNorms(normsResult ?? []);
     setVoidReasons(
       voidReasonsResult ?? FALLBACK_VOID_REASONS
@@ -209,6 +217,7 @@ export default function App() {
             setSettings(FALLBACK_SETTINGS);
             setOwners(FALLBACK_OWNERS);
             setServices([]);
+            setCatalogOptions([]);
             setNorms([]);
             setVoidReasons(FALLBACK_VOID_REASONS);
             setDepartments(DEPARTMENTS);
@@ -560,6 +569,7 @@ export default function App() {
               clients={clients}
               owners={owners}
               services={services}
+              catalogOptions={catalogOptions}
               norms={norms}
               onDataChanged={async () => {
                 await Promise.all([
@@ -575,6 +585,7 @@ export default function App() {
               settings={settings}
               owners={owners}
               services={services}
+              catalogOptions={catalogOptions}
               norms={norms}
               departments={departments}
               draftRequest={offerDraft}
@@ -599,6 +610,7 @@ export default function App() {
               clients={clients}
               settings={settings}
               services={services}
+              catalogOptions={catalogOptions}
               norms={norms}
               isAdmin={isAdmin}
               voidReasons={voidReasons}
