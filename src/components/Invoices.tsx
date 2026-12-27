@@ -3,12 +3,19 @@ import { supabase } from '../lib/supabase';
 import { COUNTRIES, formatRucInput, validateRuc } from '../lib/validators';
 import { fmtDate, fmtPercent, nio, toCents, todayISO, usd, usdToNioRound } from '../lib/format';
 import { FALLBACK_VOID_REASONS, type AppSettings } from '../lib/settings';
-import type { Company, NormItem, ServiceItem, VoidReasonItem } from '../lib/types';
+import type {
+  Company,
+  NormItem,
+  ServiceCatalogOption,
+  ServiceItem,
+  VoidReasonItem,
+} from '../lib/types';
 import DateInput from './DateInput';
-import AmountInput, { type Currency } from './AmountInput';
 import ClientSearchInput from './ClientSearchInput';
 import Modal from './Modal';
-import ServiceNormField from './ServiceNormField';
+import OfferItemsEditor, {
+  type OfferItemDraft,
+} from './OfferItemsEditor';
 import { Ban, Calendar, Download, Pencil, Plus, RotateCcw, Search, X } from 'lucide-react';
 
 export interface InvoiceClient {
@@ -80,14 +87,27 @@ interface FormState {
   country: string;
   ruc: string;
   legal_name: string;
-  service_id: string;
-  norms: string[];
+  items: OfferItemDraft[];
   concept: string;
-  subtotal: string;
-  currency: Currency;
   iva_exempt: boolean;
   iva_override: string;
 }
+
+const emptyInvoiceItem = (): OfferItemDraft => ({
+  service_id: '',
+  norms: [],
+  total: '',
+  currency: 'NIO',
+  catalog: {
+    serviceId: '',
+    mainService: '',
+    subservice: '',
+    productPackage: '',
+    billingPeriod: '',
+    norms: [],
+    cycleComplete: false,
+  },
+});
 
 const emptyForm = (company: Company = 'MC', invoiceNumber = ''): FormState => ({
   company,
@@ -97,14 +117,19 @@ const emptyForm = (company: Company = 'MC', invoiceNumber = ''): FormState => ({
   country: 'NI',
   ruc: '',
   legal_name: '',
-  service_id: '',
-  norms: [],
+  items: [emptyInvoiceItem()],
   concept: '',
-  subtotal: '',
-  currency: 'NIO',
   iva_exempt: false,
   iva_override: '',
 });
+
+function normalizeCatalogText(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toLowerCase();
+}
 
 function compareInvoiceNumberDesc(a: string, b: string): number {
   const na = a.trim();
@@ -157,6 +182,7 @@ interface InvoicesProps {
   clients: InvoiceClient[];
   settings: AppSettings;
   services: ServiceItem[];
+  catalogOptions: ServiceCatalogOption[];
   norms: NormItem[];
   isAdmin: boolean;
   voidReasons: VoidReasonItem[];
@@ -167,6 +193,7 @@ export default function Invoices({
   clients,
   settings,
   services,
+  catalogOptions,
   norms,
   isAdmin,
   voidReasons,
@@ -385,11 +412,8 @@ export default function Invoices({
         country: invoice.country || 'NI',
         ruc: '',
         legal_name: '',
-        service_id: '',
-        norms: [],
+        items: [emptyInvoiceItem()],
         concept: '',
-        subtotal: '',
-        currency: 'NIO',
         iva_exempt: false,
         iva_override: '',
       });
@@ -400,6 +424,7 @@ export default function Invoices({
           (s) => s.name.trim().toLowerCase() === (invoice.concept || '').trim().toLowerCase()
         )?.id ||
         '';
+      const matchedSvcObj = services.find((s) => s.id === matchedService);
       setForm({
         company: invoice.company,
         invoice_date: invoice.invoice_date,
@@ -408,11 +433,27 @@ export default function Invoices({
         country: invoice.country || 'NI',
         ruc: invoice.ruc || '',
         legal_name: invoice.legal_name || '',
-        service_id: matchedService,
-        norms: invoice.norms || [],
+        items: [
+          {
+            service_id: matchedService,
+            norms: invoice.norms || [],
+            total: String(invoice.subtotal_nio),
+            currency: 'NIO',
+            catalog: {
+              serviceId: matchedService,
+              mainService:
+                matchedSvcObj?.main_service ||
+                matchedSvcObj?.category ||
+                '',
+              subservice: matchedSvcObj?.subservice || '',
+              productPackage: '',
+              billingPeriod: '',
+              norms: invoice.norms || [],
+              cycleComplete: false,
+            },
+          },
+        ],
         concept: invoice.concept || (matchedService ? serviceName.get(matchedService) || '' : ''),
-        subtotal: String(invoice.subtotal_nio),
-        currency: 'NIO',
         iva_exempt: invoice.iva_rate === 0,
         iva_override: invoice.iva_nio_override != null ? String(invoice.iva_nio_override) : '',
       });
@@ -451,12 +492,72 @@ export default function Invoices({
     const rucErr = validateRuc(ruc, form.country);
     if (rucErr) return setFormError(rucErr);
 
-    const typed = Number(form.subtotal);
-    if (!Number.isFinite(typed) || typed < 0 || form.subtotal.trim() === '') {
-      return setFormError('El subtotal debe ser mayor o igual a 0.');
+    const number = form.invoice_number.trim();
+    if (!number) return setFormError('Escribe el número de factura.');
+
+    if (form.items.length === 0) {
+      return setFormError('Selecciona un servicio del catálogo.');
     }
 
     const rate = editing ? editing.exchange_rate : settings.exchangeRate;
+    let subtotalNio = 0;
+
+    for (let i = 0; i < form.items.length; i++) {
+      const line = form.items[i];
+      if (!line.service_id) {
+        return setFormError('Selecciona un servicio del catálogo.');
+      }
+
+      const selectedService = services.find(
+        (service) => service.id === line.service_id
+      );
+
+      if (!selectedService) {
+        return setFormError('El servicio seleccionado no existe.');
+      }
+
+      const isAudit =
+        normalizeCatalogText(
+          selectedService.main_service ||
+            selectedService.category ||
+            ''
+        ) === 'auditoria';
+
+      if (isAudit) {
+        const invalidNorm = line.norms.find((normName) => {
+          const norm = norms.find(
+            (availableNorm) =>
+              availableNorm.name === normName
+          );
+
+          return !norm || norm.certifiable !== true;
+        });
+
+        if (invalidNorm) {
+          return setFormError(
+            `La norma "${invalidNorm}" no es certificable para Auditoría.`
+          );
+        }
+      }
+
+      const typed = Number(line.total);
+      if (line.total.trim() === '' || !Number.isFinite(typed) || typed < 0) {
+        return setFormError('El subtotal debe ser mayor o igual a 0.');
+      }
+
+      const roundedTyped = Math.round(typed * 100) / 100;
+      subtotalNio +=
+        line.currency === 'USD'
+          ? usdToNioRound(roundedTyped, rate)
+          : roundedTyped;
+    }
+
+    subtotalNio = Math.round(subtotalNio * 100) / 100;
+    const item = form.items[0];
+    const aggregatedNorms = Array.from(
+      new Set(form.items.flatMap((line) => line.norms))
+    );
+
     const ivaRate = form.iva_exempt
       ? 0
       : editing && editing.iva_rate > 0
@@ -472,13 +573,6 @@ export default function Invoices({
       ivaNioOverride = Math.round(ov * 100) / 100;
     }
 
-    const subtotalNio = form.currency === 'USD' ? usdToNioRound(typed, rate) : Math.round(typed * 100) / 100;
-    const number = form.invoice_number.trim();
-    if (!number) return setFormError('Escribe el número de factura.');
-    if (!form.service_id) return setFormError('Selecciona un servicio del catálogo.');
-    const needsNorm = Boolean(services.find((s) => s.id === form.service_id)?.requires_norm);
-    if (needsNorm && form.norms.length === 0) return setFormError('Selecciona al menos una norma para este servicio.');
-
     const invoiceCompany = form.company;
     const payload = {
       company: invoiceCompany,
@@ -488,9 +582,9 @@ export default function Invoices({
       country: form.country,
       ruc,
       legal_name: form.legal_name.trim(),
-      service_id: form.service_id,
-      norms: needsNorm ? form.norms : [],
-      concept: form.concept.trim() || serviceName.get(form.service_id) || '',
+      service_id: item.service_id,
+      norms: aggregatedNorms,
+      concept: form.concept.trim() || serviceName.get(item.service_id) || '',
       client_id: form.client_id || null,
       subtotal_nio: subtotalNio,
       exchange_rate: rate,
@@ -665,9 +759,26 @@ export default function Invoices({
     typedIvaOverride >= 0
       ? Math.round(typedIvaOverride * 100) / 100
       : null;
-  const typedSubtotal = Number(form.subtotal);
-  const subtotalOk = form.subtotal.trim() !== '' && Number.isFinite(typedSubtotal) && typedSubtotal >= 0;
-  const previewSubtotalNio = !subtotalOk ? 0 : form.currency === 'USD' ? usdToNioRound(typedSubtotal, previewRate) : typedSubtotal;
+  const previewSubtotalNio =
+    Math.round(
+      form.items.reduce((sum, line) => {
+        const val = Number(line.total);
+        if (
+          line.total.trim() === '' ||
+          !Number.isFinite(val) ||
+          val < 0
+        ) {
+          return sum;
+        }
+        const rounded = Math.round(val * 100) / 100;
+        return (
+          sum +
+          (line.currency === 'USD'
+            ? usdToNioRound(rounded, previewRate)
+            : rounded)
+        );
+      }, 0) * 100
+    ) / 100;
   const pv = preview(previewSubtotalNio, previewRate, previewIva, previewIvaOverride);
 
   if (loading) return <p className="text-sm text-slate-500">Cargando facturas...</p>;
@@ -1246,30 +1357,32 @@ export default function Invoices({
 
           <input required placeholder="Razón social *" value={form.legal_name} onChange={(e) => setField('legal_name', e.target.value)} className={inputCls} />
 
-          <ServiceNormField
-            label="Producto / Servicio (catálogo) *"
+          <OfferItemsEditor
+            items={form.items}
             services={services}
+            catalogOptions={catalogOptions}
             norms={norms}
-            serviceId={form.service_id}
-            selectedNorms={form.norms}
-            selectClassName={`${inputCls} bg-white`}
-            required
-            normRequired
-            onServiceChange={(id) => {
-              const svc = services.find((s) => s.id === id);
-              setForm((f) => {
-                const prevName = f.service_id ? serviceName.get(f.service_id) || '' : '';
-                const nextName = id ? serviceName.get(id) || '' : '';
-                const shouldSync = !f.concept.trim() || f.concept.trim() === prevName;
+            rate={previewRate}
+            inputClassName={inputCls}
+            onChange={(items) =>
+              setForm((current) => {
+                const prevId = current.items[0]?.service_id || '';
+                const nextId = items[0]?.service_id || '';
+                const prevName = prevId ? serviceName.get(prevId) || '' : '';
+                const nextName = nextId ? serviceName.get(nextId) || '' : '';
+                const shouldSync =
+                  !current.concept.trim() ||
+                  current.concept.trim() === prevName;
                 return {
-                  ...f,
-                  service_id: id,
-                  norms: svc?.requires_norm ? f.norms : [],
-                  concept: shouldSync ? nextName : f.concept,
+                  ...current,
+                  items,
+                  concept:
+                    prevId !== nextId && shouldSync
+                      ? nextName
+                      : current.concept,
                 };
-              });
-            }}
-            onNormsChange={(list) => setForm((f) => ({ ...f, norms: list }))}
+              })
+            }
           />
 
           <textarea
@@ -1302,15 +1415,6 @@ export default function Invoices({
               </p>
             )}
           </div>
-
-          <AmountInput
-            required
-            value={form.subtotal}
-            currency={form.currency}
-            rate={previewRate}
-            nioRounding="nearest"
-            onChange={(value, currency) => setForm((f) => ({ ...f, subtotal: value, currency }))}
-          />
 
           {!form.iva_exempt && (
             <div>

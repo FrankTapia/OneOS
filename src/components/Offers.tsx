@@ -25,7 +25,12 @@ import {
   validateRuc,
 } from '../lib/validators';
 import type { AppSettings, OfferOwner } from '../lib/settings';
-import type { Company, NormItem, ServiceItem } from '../lib/types';
+import type {
+  Company,
+  NormItem,
+  ServiceCatalogOption,
+  ServiceItem,
+} from '../lib/types';
 import ClientSearchInput from './ClientSearchInput';
 import DateInput from './DateInput';
 import Modal from './Modal';
@@ -111,6 +116,14 @@ const STAGE_TEXT: Record<Stage, string> = {
 };
 
 const OFFER_CODE_PREFIX = 'OTF_';
+
+function normalizeCatalogText(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toLowerCase();
+}
 
 function yearOf(dateISO: string): number | null {
   const y = Number(dateISO.slice(0, 4));
@@ -225,6 +238,7 @@ interface OffersProps {
   settings: AppSettings;
   owners: OfferOwner[];
   services: ServiceItem[];
+  catalogOptions: ServiceCatalogOption[];
   norms: NormItem[];
   departments: Record<string, string>;
   draftRequest?: OfferDraftRequest | null;
@@ -237,6 +251,7 @@ export default function Offers({
   settings,
   owners,
   services,
+  catalogOptions,
   norms,
   departments,
   draftRequest,
@@ -334,7 +349,15 @@ export default function Offers({
     (async () => {
       const { data, error } = await supabase
         .from('offer_items')
-        .select('service_id, norms, line_total_usd, sort_order')
+        .select(`
+          service_id,
+          norms,
+          product_package,
+          billing_period,
+          cycle_complete,
+          line_total_usd,
+          sort_order
+        `)
         .eq('offer_id', editing.id)
         .order('sort_order', { ascending: true });
 
@@ -349,12 +372,34 @@ export default function Offers({
       if (data && data.length > 0) {
         setForm((current) => ({
           ...current,
-          items: data.map((row: any) => ({
-            service_id: row.service_id || '',
-            norms: Array.isArray(row.norms) ? row.norms : [],
-            total: String(Number(row.line_total_usd ?? 0)),
-            currency: 'USD',
-          })),
+          items: data.map((row: any) => {
+            const service = services.find(
+              (item) => item.id === row.service_id
+            );
+
+            const rowNorms = Array.isArray(row.norms)
+              ? row.norms
+              : [];
+
+            return {
+              service_id: row.service_id || '',
+              norms: rowNorms,
+              total: String(Number(row.line_total_usd ?? 0)),
+              currency: 'USD' as const,
+              catalog: {
+                serviceId: service?.id || row.service_id || '',
+                mainService:
+                  service?.main_service ||
+                  service?.category ||
+                  '',
+                subservice: service?.subservice || '',
+                productPackage: row.product_package || '',
+                billingPeriod: row.billing_period || '',
+                norms: rowNorms,
+                cycleComplete: Boolean(row.cycle_complete),
+              },
+            };
+          }),
         }));
       }
     })();
@@ -587,6 +632,9 @@ export default function Offers({
     setContactPanel(false);
     setEditing(offer || null);
     setLoadingItems(Boolean(offer));
+    const initialService = offer?.service_id
+      ? services.find((service) => service.id === offer.service_id)
+      : undefined;
     setForm(
       offer
         ? {
@@ -598,6 +646,18 @@ export default function Offers({
                 norms: offer.norms || [],
                 total: String(offer.subtotal_usd),
                 currency: 'USD',
+                catalog: {
+                  serviceId: offer.service_id || '',
+                  mainService:
+                    initialService?.main_service ||
+                    initialService?.category ||
+                    '',
+                  subservice: initialService?.subservice || '',
+                  productPackage: '',
+                  billingPeriod: '',
+                  norms: offer.norms || [],
+                  cycleComplete: false,
+                },
               },
             ],
             company: offer.company,
@@ -657,6 +717,9 @@ export default function Offers({
     const preparedItems: Array<{
       service_id: string;
       norms: string[];
+      product_package: string | null;
+      billing_period: string | null;
+      cycle_complete: boolean;
       line_total_usd: number;
       line_total_nio: number;
       sort_order: number;
@@ -672,13 +735,35 @@ export default function Offers({
         );
       }
 
-      const chosenService = services.find((s) => s.id === item.service_id);
-      const needsNorm = Boolean(chosenService?.requires_norm);
+      const chosenService = services.find(
+        (s) => s.id === item.service_id
+      );
 
-      if (needsNorm && item.norms.length === 0) {
+      if (!chosenService) {
         return setFormError(
-          `Selecciona al menos una norma en la línea ${lineNum}.`
+          `No se encontró el servicio en la línea ${lineNum}.`
         );
+      }
+
+      const mainNorm = normalizeCatalogText(
+        chosenService.main_service || chosenService.category || ''
+      );
+      const subNorm = normalizeCatalogText(chosenService.subservice || '');
+      const requiresCertifiableNorms =
+        mainNorm === 'auditoria' ||
+        (mainNorm === 'implementacion' && subNorm === 'sistema de gestion');
+
+      if (requiresCertifiableNorms && item.norms.length > 0) {
+        const nonCertifiable = item.norms.filter((normName) => {
+          const normObj = norms.find((n) => n.name === normName);
+          return normObj ? !normObj.certifiable : false;
+        });
+
+        if (nonCertifiable.length > 0) {
+          return setFormError(
+            `En la línea ${lineNum}, este servicio solo permite normas certificables (${nonCertifiable.join(', ')}).`
+          );
+        }
       }
 
       const amount = Number(item.total);
@@ -706,7 +791,13 @@ export default function Offers({
 
       preparedItems.push({
         service_id: item.service_id,
-        norms: needsNorm ? item.norms : [],
+        norms: item.norms,
+        product_package:
+          item.catalog?.productPackage?.trim() || null,
+        billing_period:
+          item.catalog?.billingPeriod?.trim() || null,
+        cycle_complete:
+          item.catalog?.cycleComplete === true,
         line_total_usd: lineTotalUsd,
         line_total_nio: lineTotalNio,
         sort_order: i,
@@ -2192,6 +2283,7 @@ export default function Offers({
             <OfferItemsEditor
               items={form.items}
               services={services}
+              catalogOptions={catalogOptions}
               norms={norms}
               rate={previewRate}
               inputClassName={inputCls}
