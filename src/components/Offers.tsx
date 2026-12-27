@@ -27,10 +27,11 @@ import {
 import type { AppSettings, OfferOwner } from '../lib/settings';
 import type { Company, NormItem, ServiceItem } from '../lib/types';
 import ClientSearchInput from './ClientSearchInput';
-import ServiceNormField from './ServiceNormField';
 import DateInput from './DateInput';
-import AmountInput, { type Currency } from './AmountInput';
 import Modal from './Modal';
+import OfferItemsEditor, {
+  type OfferItemDraft,
+} from './OfferItemsEditor';
 import {
   Plus,
   Search,
@@ -169,14 +170,11 @@ function validateOfferFlow(
 interface FormState {
   client_id: string;
   contact_id: string;
-  service_id: string;
-  norms: string[];
+  items: OfferItemDraft[];
   company: Company;
   status: OfferStatus;
   offer_code: string;
   prepared_date: string;
-  subtotal: string;
-  currency: Currency;
   iva_exempt: boolean;
   iva_override: string;
   stage: Stage;
@@ -186,17 +184,21 @@ interface FormState {
   observations: string;
 }
 
+const emptyOfferItem = (): OfferItemDraft => ({
+  service_id: '',
+  norms: [],
+  total: '',
+  currency: 'USD',
+});
+
 const emptyForm = (): FormState => ({
   client_id: '',
   contact_id: '',
-  service_id: '',
-  norms: [],
+  items: [emptyOfferItem()],
   company: 'MC',
   status: 'pendiente',
   offer_code: '',
   prepared_date: todayISO(),
-  subtotal: '',
-  currency: 'USD',
   iva_exempt: false,
   iva_override: '',
   stage: 'seguimiento',
@@ -263,6 +265,8 @@ export default function Offers({
   const [form, setForm] = useState<FormState>(emptyForm());
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [loadingItems, setLoadingItems] = useState(false);
+  const [currentOwnerName, setCurrentOwnerName] = useState('');
 
   const [suggestedCode, setSuggestedCode] = useState<string | null>(null);
   const codeEdited = useRef(false);
@@ -299,8 +303,66 @@ export default function Offers({
   );
 
   useEffect(() => {
-    loadOffers();
+    void Promise.all([
+      loadOffers(),
+      loadCurrentOwner(),
+    ]);
   }, []);
+
+  useEffect(() => {
+    if (!modal || editing || !currentOwnerName) return;
+
+    setForm((current) =>
+      current.owner
+        ? current
+        : {
+            ...current,
+            owner: currentOwnerName,
+          }
+    );
+  }, [modal, editing, currentOwnerName]);
+
+  useEffect(() => {
+    if (!modal || !editing) {
+      setLoadingItems(false);
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingItems(true);
+
+    (async () => {
+      const { data, error } = await supabase
+        .from('offer_items')
+        .select('service_id, norms, line_total_usd, sort_order')
+        .eq('offer_id', editing.id)
+        .order('sort_order', { ascending: true });
+
+      if (cancelled) return;
+      setLoadingItems(false);
+
+      if (error) {
+        setFormError(error.message);
+        return;
+      }
+
+      if (data && data.length > 0) {
+        setForm((current) => ({
+          ...current,
+          items: data.map((row: any) => ({
+            service_id: row.service_id || '',
+            norms: Array.isArray(row.norms) ? row.norms : [],
+            total: String(Number(row.line_total_usd ?? 0)),
+            currency: 'USD',
+          })),
+        }));
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [modal, editing]);
 
   useEffect(() => {
     if (!draftRequest) return;
@@ -308,7 +370,7 @@ export default function Offers({
     if (
       draftRequest.clientId ||
       draftRequest.serviceId ||
-      draftRequest.description
+      (draftRequest.norms && draftRequest.norms.length > 0)
     ) {
       const targetClient = draftRequest.clientId
         ? clients.find((c) => c.id === draftRequest.clientId)
@@ -318,9 +380,17 @@ export default function Offers({
       setForm((f) => ({
         ...f,
         client_id: draftRequest.clientId || f.client_id,
-        service_id: draftRequest.serviceId || f.service_id,
-        norms: draftRequest.norms ?? f.norms,
-        description: draftRequest.description || f.description,
+        items:
+          draftRequest.serviceId ||
+          (draftRequest.norms && draftRequest.norms.length > 0)
+            ? [
+                {
+                  ...emptyOfferItem(),
+                  service_id: draftRequest.serviceId || '',
+                  norms: draftRequest.norms ?? [],
+                },
+              ]
+            : f.items,
         iva_exempt: clientExempt,
         iva_override: clientExempt ? '' : f.iva_override,
       }));
@@ -397,6 +467,38 @@ export default function Offers({
       cancelled = true;
     };
   }, [modal, form.client_id]);
+
+  async function loadCurrentOwner() {
+    const {
+      data: { user },
+      error: userError,
+    } = await supabase.auth.getUser();
+
+    if (userError || !user) {
+      setPageError('No se pudo identificar al usuario actual.');
+      return;
+    }
+
+    const { data, error } = await supabase
+      .from('user_roles')
+      .select('full_name, active')
+      .eq('user_id', user.id)
+      .maybeSingle();
+
+    if (error) {
+      setPageError(error.message);
+      return;
+    }
+
+    if (!data?.active || !data.full_name?.trim()) {
+      setPageError(
+        'El usuario actual no tiene un nombre completo configurado.'
+      );
+      return;
+    }
+
+    setCurrentOwnerName(data.full_name.trim());
+  }
 
   async function loadOffers() {
     const { data, error } = await supabase
@@ -484,19 +586,24 @@ export default function Offers({
     setClientPanel(false);
     setContactPanel(false);
     setEditing(offer || null);
+    setLoadingItems(Boolean(offer));
     setForm(
       offer
         ? {
             client_id: offer.client_id,
             contact_id: offer.contact_id || '',
-            service_id: offer.service_id || '',
-            norms: offer.norms || [],
+            items: [
+              {
+                service_id: offer.service_id || '',
+                norms: offer.norms || [],
+                total: String(offer.subtotal_usd),
+                currency: 'USD',
+              },
+            ],
             company: offer.company,
             status: offer.status,
             offer_code: offer.offer_code,
             prepared_date: offer.prepared_date,
-            subtotal: String(offer.subtotal_usd),
-            currency: 'USD',
             iva_exempt: offer.iva_rate === 0,
             iva_override:
               offer.iva_nio_override != null
@@ -508,7 +615,10 @@ export default function Offers({
             drive_url: offer.drive_url || '',
             observations: offer.observations || '',
           }
-        : emptyForm()
+        : {
+            ...emptyForm(),
+            owner: currentOwnerName,
+          }
     );
     setModal(true);
     if (!offer) loadSuggestion(todayISO());
@@ -530,7 +640,6 @@ export default function Offers({
     e.preventDefault();
     setFormError(null);
     const code = form.offer_code.trim();
-    const subtotal = Number(form.subtotal);
     const link = form.drive_url.trim();
     if (!form.client_id) return setFormError('Selecciona el cliente.');
     if (!form.contact_id)
@@ -539,10 +648,70 @@ export default function Offers({
       );
     if (!form.owner) return setFormError('Selecciona el responsable.');
     if (!code) return setFormError('Escribe el código de oferta.');
-    const chosenService = services.find((s) => s.id === form.service_id);
-    const needsNorm = Boolean(chosenService?.requires_norm);
-    if (needsNorm && form.norms.length === 0)
-      return setFormError('Selecciona al menos una norma para este servicio.');
+
+    if (form.items.length === 0) {
+      return setFormError('Agrega al menos una línea de servicio.');
+    }
+
+    const rate = editing ? editing.exchange_rate : currentRate;
+    const preparedItems: Array<{
+      service_id: string;
+      norms: string[];
+      line_total_usd: number;
+      line_total_nio: number;
+      sort_order: number;
+    }> = [];
+
+    for (let i = 0; i < form.items.length; i++) {
+      const item = form.items[i];
+      const lineNum = i + 1;
+
+      if (!item.service_id) {
+        return setFormError(
+          `Selecciona el servicio en la línea ${lineNum}.`
+        );
+      }
+
+      const chosenService = services.find((s) => s.id === item.service_id);
+      const needsNorm = Boolean(chosenService?.requires_norm);
+
+      if (needsNorm && item.norms.length === 0) {
+        return setFormError(
+          `Selecciona al menos una norma en la línea ${lineNum}.`
+        );
+      }
+
+      const amount = Number(item.total);
+
+      if (
+        item.total.trim() === '' ||
+        !Number.isFinite(amount) ||
+        amount < 0
+      ) {
+        return setFormError(
+          `El total de la línea ${lineNum} debe ser mayor o igual a 0.`
+        );
+      }
+
+      const roundedAmount = Math.round(amount * 100) / 100;
+      const lineTotalUsd =
+        item.currency === 'USD'
+          ? roundedAmount
+          : nioToUsd(roundedAmount, rate);
+
+      const lineTotalNio =
+        item.currency === 'USD'
+          ? usdToNioRound(lineTotalUsd, rate)
+          : roundedAmount;
+
+      preparedItems.push({
+        service_id: item.service_id,
+        norms: needsNorm ? item.norms : [],
+        line_total_usd: lineTotalUsd,
+        line_total_nio: lineTotalNio,
+        sort_order: i,
+      });
+    }
 
     const flowError = validateOfferFlow(form.status, form.stage);
 
@@ -550,9 +719,6 @@ export default function Offers({
       return setFormError(flowError);
     }
 
-    if (form.subtotal === '' || !Number.isFinite(subtotal) || subtotal < 0) {
-      return setFormError('El monto debe ser mayor o igual a 0.');
-    }
     if (link && !/^https?:\/\//i.test(link)) {
       return setFormError(
         'El link de la oferta debe empezar con http:// o https://'
@@ -570,8 +736,6 @@ export default function Offers({
         }).`
       );
     }
-
-    const rate = editing ? editing.exchange_rate : currentRate;
 
     const ivaRate = form.iva_exempt
       ? 0
@@ -594,17 +758,20 @@ export default function Offers({
     }
 
     const subtotalUsd =
-      form.currency === 'USD'
-        ? Math.round(subtotal * 100) / 100
-        : nioToUsd(subtotal, rate);
-    const fallbackDesc = form.service_id
-      ? serviceName.get(form.service_id) || ''
-      : '';
+      Math.round(
+        preparedItems.reduce((total, item) => total + item.line_total_usd, 0) *
+          100
+      ) / 100;
+
+    const aggregatedNorms = Array.from(
+      new Set(preparedItems.flatMap((item) => item.norms))
+    );
+
     const payload = {
       client_id: form.client_id,
       contact_id: form.contact_id,
-      service_id: form.service_id || null,
-      norms: needsNorm ? form.norms : [],
+      service_id: preparedItems[0]?.service_id || null,
+      norms: aggregatedNorms,
       company: form.company,
       status: form.status,
       offer_code: code,
@@ -614,24 +781,85 @@ export default function Offers({
       iva_rate: ivaRate,
       iva_nio_override: ivaNioOverride,
       stage: form.stage,
-      description: form.description.trim() || fallbackDesc || null,
+      description: form.description.trim() || null,
       owner: form.owner,
       drive_url: link || null,
       observations: form.observations.trim() || null,
     };
 
     setSaving(true);
-    const { error } = editing
-      ? await supabase.from('offers').update(payload).eq('id', editing.id)
-      : await supabase.from('offers').insert(payload);
-    setSaving(false);
 
-    if (error) {
-      return setFormError(
-        error.code === '23505'
-          ? 'Ese código de oferta ya existe.'
-          : error.message
-      );
+    if (editing) {
+      const { error } = await supabase
+        .from('offers')
+        .update(payload)
+        .eq('id', editing.id);
+
+      if (error) {
+        setSaving(false);
+        return setFormError(
+          error.code === '23505'
+            ? 'Ese código de oferta ya existe.'
+            : error.message
+        );
+      }
+
+      const { error: deleteItemsError } = await supabase
+        .from('offer_items')
+        .delete()
+        .eq('offer_id', editing.id);
+
+      if (deleteItemsError) {
+        setSaving(false);
+        return setFormError(deleteItemsError.message);
+      }
+
+      const { error: insertItemsError } = await supabase
+        .from('offer_items')
+        .insert(
+          preparedItems.map((item) => ({
+            ...item,
+            offer_id: editing.id,
+          }))
+        );
+
+      setSaving(false);
+
+      if (insertItemsError) {
+        return setFormError(insertItemsError.message);
+      }
+    } else {
+      const { data: createdOffer, error } = await supabase
+        .from('offers')
+        .insert(payload)
+        .select('id')
+        .single();
+
+      if (error || !createdOffer) {
+        setSaving(false);
+        return setFormError(
+          error?.code === '23505'
+            ? 'Ese código de oferta ya existe.'
+            : error?.message || 'No se pudo guardar la oferta.'
+        );
+      }
+
+      const { error: insertItemsError } = await supabase
+        .from('offer_items')
+        .insert(
+          preparedItems.map((item) => ({
+            ...item,
+            offer_id: createdOffer.id,
+          }))
+        );
+
+      if (insertItemsError) {
+        await supabase.from('offers').delete().eq('id', createdOffer.id);
+        setSaving(false);
+        return setFormError(insertItemsError.message);
+      }
+
+      setSaving(false);
     }
 
     setModal(false);
@@ -941,14 +1169,21 @@ export default function Offers({
       : activeOwnerNames;
 
   const previewRate = editing?.exchange_rate ?? currentRate;
-  const typedAmount = Number(form.subtotal);
-  const amountOk =
-    form.subtotal !== '' && Number.isFinite(typedAmount) && typedAmount >= 0;
-  const previewUsd = !amountOk
-    ? 0
-    : form.currency === 'USD'
-    ? Math.round(typedAmount * 100) / 100
-    : nioToUsd(typedAmount, previewRate);
+  const rawPreviewUsd = form.items.reduce((total, item) => {
+    const value = Number(item.total);
+    if (item.total.trim() === '' || !Number.isFinite(value) || value < 0) {
+      return total;
+    }
+
+    const roundedValue = Math.round(value * 100) / 100;
+    const lineUsd =
+      item.currency === 'USD'
+        ? roundedValue
+        : nioToUsd(roundedValue, previewRate);
+
+    return total + lineUsd;
+  }, 0);
+  const previewUsd = Math.round(rawPreviewUsd * 100) / 100;
 
   const typedIvaOverride = Number(form.iva_override);
 
@@ -960,11 +1195,7 @@ export default function Offers({
       ? Math.round(typedIvaOverride * 100) / 100
       : null;
 
-  const previewSubtotalNio = !amountOk
-    ? 0
-    : form.currency === 'USD'
-    ? usdToNioRound(previewUsd, previewRate)
-    : Math.round(typedAmount * 100) / 100;
+  const previewSubtotalNio = usdToNioRound(previewUsd, previewRate);
 
   const previewIvaRate = form.iva_exempt
     ? 0
@@ -1649,6 +1880,116 @@ export default function Offers({
             </div>
           )}
 
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-700">
+              Empresa *
+            </label>
+
+            <div className="inline-flex gap-1 rounded-xl bg-slate-200/70 p-1">
+              {(['MC', 'QC'] as Company[]).map((company) => (
+                <button
+                  key={company}
+                  type="button"
+                  onClick={() => setField('company', company)}
+                  className={`rounded-lg px-4 py-1.5 text-sm font-semibold transition-colors ${
+                    form.company === company
+                      ? 'bg-mcqc-dark text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {company}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <label className="text-xs text-slate-500">
+              Fecha *
+              <DateInput
+                required
+                value={form.prepared_date}
+                onChange={(iso) => {
+                  setField('prepared_date', iso);
+
+                  if (!editing) {
+                    loadSuggestion(iso);
+                  }
+                }}
+                className={`mt-0.5 ${inputCls} text-slate-800`}
+              />
+            </label>
+
+            <label className="text-xs text-slate-500">
+              Código *
+              <input
+                required
+                placeholder={suggestedCode || 'OTF_26001'}
+                value={form.offer_code}
+                onChange={(event) => {
+                  codeEdited.current = true;
+                  setField('offer_code', event.target.value);
+                }}
+                className={`mt-0.5 ${inputCls} font-mono text-slate-800`}
+              />
+            </label>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Responsable *
+              </label>
+              <select
+                required
+                value={form.owner}
+                onChange={(e) => setField('owner', e.target.value)}
+                className={`${inputCls} bg-white`}
+              >
+                <option value="">Selecciona...</option>
+                {formOwnerNames.map((n) => (
+                  <option key={n} value={n}>
+                    {n}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Estado
+              </label>
+              <select
+                value={form.status}
+                onChange={(e) =>
+                  setField('status', e.target.value as OfferStatus)
+                }
+                className={`${inputCls} bg-white`}
+              >
+                {(Object.keys(OFFER_STATUS) as OfferStatus[]).map((k) => (
+                  <option key={k} value={k}>
+                    {OFFER_STATUS[k]}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Etapa
+              </label>
+              <select
+                value={form.stage}
+                onChange={(e) => setField('stage', e.target.value as Stage)}
+                className={`${inputCls} bg-white`}
+              >
+                {(Object.keys(STAGES) as Stage[]).map((k) => (
+                  <option key={k} value={k}>
+                    {STAGES[k]}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             <div>
               <div className="flex items-center justify-between mb-1">
@@ -1847,159 +2188,23 @@ export default function Offers({
             </div>
           )}
 
-          <ServiceNormField
-            label="Producto / Servicio (catálogo)"
-            services={services}
-            norms={norms}
-            serviceId={form.service_id}
-            selectedNorms={form.norms}
-            selectClassName={`${inputCls} bg-white`}
-            normRequired
-            onServiceChange={(id) => {
-              const svc = services.find((s) => s.id === id);
-              setForm((f) => ({
-                ...f,
-                service_id: id,
-                norms: svc?.requires_norm ? f.norms : [],
-                description:
-                  f.description || (id ? serviceName.get(id) || '' : ''),
-              }));
-            }}
-            onNormsChange={(list) => setForm((f) => ({ ...f, norms: list }))}
-          />
-
-          <div>
-            <label className="mb-1 block text-xs font-medium text-slate-700">
-              Empresa *
-            </label>
-
-            <div className="inline-flex gap-1 rounded-xl bg-slate-200/70 p-1">
-              {(['MC', 'QC'] as Company[]).map((company) => (
-                <button
-                  key={company}
-                  type="button"
-                  onClick={() => setField('company', company)}
-                  className={`rounded-lg px-4 py-1.5 text-sm font-semibold transition-colors ${
-                    form.company === company
-                      ? 'bg-mcqc-dark text-white'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {company}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2">
-            <label className="text-xs text-slate-500">
-              Fecha *
-              <DateInput
-                required
-                value={form.prepared_date}
-                onChange={(iso) => {
-                  setField('prepared_date', iso);
-
-                  if (!editing) {
-                    loadSuggestion(iso);
-                  }
-                }}
-                className={`mt-0.5 ${inputCls} text-slate-800`}
-              />
-            </label>
-
-            <label className="text-xs text-slate-500">
-              Código *
-              <input
-                required
-                placeholder={suggestedCode || 'OTF_26001'}
-                value={form.offer_code}
-                onChange={(event) => {
-                  codeEdited.current = true;
-                  setField('offer_code', event.target.value);
-                }}
-                className={`mt-0.5 ${inputCls} font-mono text-slate-800`}
-              />
-            </label>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Responsable *
-              </label>
-              <select
-                required
-                value={form.owner}
-                onChange={(e) => setField('owner', e.target.value)}
-                className={`${inputCls} bg-white`}
-              >
-                <option value="">Selecciona...</option>
-                {formOwnerNames.map((n) => (
-                  <option key={n} value={n}>
-                    {n}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Estado
-              </label>
-              <select
-                value={form.status}
-                onChange={(e) =>
-                  setField('status', e.target.value as OfferStatus)
-                }
-                className={`${inputCls} bg-white`}
-              >
-                {(Object.keys(OFFER_STATUS) as OfferStatus[]).map((k) => (
-                  <option key={k} value={k}>
-                    {OFFER_STATUS[k]}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Etapa
-              </label>
-              <select
-                value={form.stage}
-                onChange={(e) => setField('stage', e.target.value as Stage)}
-                className={`${inputCls} bg-white`}
-              >
-                {(Object.keys(STAGES) as Stage[]).map((k) => (
-                  <option key={k} value={k}>
-                    {STAGES[k]}
-                  </option>
-                ))}
-              </select>
-            </div>
+          <div className="space-y-2">
+            <OfferItemsEditor
+              items={form.items}
+              services={services}
+              norms={norms}
+              rate={previewRate}
+              inputClassName={inputCls}
+              onChange={(items) => setField('items', items)}
+            />
+            {loadingItems && (
+              <p className="text-xs text-slate-500">
+                Cargando líneas de servicio...
+              </p>
+            )}
           </div>
 
           <div className="space-y-3">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">
-                Subtotal *
-              </label>
-
-              <AmountInput
-                required
-                value={form.subtotal}
-                currency={form.currency}
-                rate={previewRate}
-                nioRounding="nearest"
-                onChange={(value, currency) =>
-                  setForm((current) => ({
-                    ...current,
-                    subtotal: value,
-                    currency,
-                  }))
-                }
-              />
-            </div>
-
             <div className="space-y-1.5">
               <label className="flex items-center gap-2 text-sm text-slate-700">
                 <input
@@ -2114,7 +2319,7 @@ export default function Offers({
             </button>
             <button
               type="submit"
-              disabled={saving}
+              disabled={saving || loadingItems}
               className="px-4 py-2 text-sm font-medium bg-mcqc-petrol text-white rounded-lg hover:bg-mcqc-dark disabled:opacity-60"
             >
               {saving ? 'Guardando...' : 'Guardar'}
