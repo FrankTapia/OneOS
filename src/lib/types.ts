@@ -61,8 +61,32 @@ export interface ServiceItem {
   name: string;
   active: boolean;
   category: string;
+
+  main_service?: string | null;
+  subservice?: string | null;
+  product_package?: string | null;
+  billing_period?: string | null;
+
   sort_order: number;
+
+  // Compatibilidad con el catálogo anterior.
   requires_norm: boolean;
+
+  // Reglas del catálogo.
+  requires_norms?: boolean;
+  allows_multiple_norms?: boolean;
+  allows_cycle_complete?: boolean;
+}
+
+export interface ServiceCatalogOption {
+  id: string;
+  service_id: string;
+  product_package: string;
+  billing_period: string | null;
+  active: boolean;
+  sort_order: number;
+  created_at?: string;
+  updated_at?: string;
 }
 
 export interface NormItem {
@@ -70,6 +94,7 @@ export interface NormItem {
   name: string;
   active: boolean;
   sort_order: number;
+  certifiable?: boolean;
 }
 
 export interface VoidReasonItem {
