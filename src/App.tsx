@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import {
   supabase,
@@ -101,6 +101,8 @@ export default function App() {
       query: string;
     } | null>(null);
 
+  const lastSyncedUserId = useRef<string | null>(null);
+
   async function loadClients() {
     const { data, error } = await supabase
       .from('clients')
@@ -112,6 +114,14 @@ export default function App() {
     } else {
       setClients((data || []) as Client[]);
     }
+  }
+
+  async function refreshClientsOnLogin(userId: string) {
+    if (lastSyncedUserId.current !== userId) {
+      lastSyncedUserId.current = userId;
+      await supabase.rpc('refresh_client_activity_status');
+    }
+    await loadClients();
   }
 
   async function loadContactCount() {
@@ -192,7 +202,7 @@ export default function App() {
           setSession(session);
 
           if (session) {
-            loadClients();
+            void refreshClientsOnLogin(session.user.id);
             loadContactCount();
             loadConfig(session.user.id);
           }
@@ -207,10 +217,11 @@ export default function App() {
           setSession(newSession);
 
           if (newSession) {
-            loadClients();
+            void refreshClientsOnLogin(newSession.user.id);
             loadContactCount();
             loadConfig(newSession.user.id);
           } else {
+            lastSyncedUserId.current = null;
             setClients([]);
             setSelectedClient(null);
             setContactCount(0);
@@ -259,6 +270,9 @@ export default function App() {
     setActiveModule(id);
     setSelectedClient(null);
     setSidebarOpen(false);
+    if (id === 'admin' && session) {
+      void loadConfig(session.user.id);
+    }
   }
 
   function openClientById(clientId: string) {
@@ -587,6 +601,7 @@ export default function App() {
               services={services}
               catalogOptions={catalogOptions}
               norms={norms}
+              voidReasons={voidReasons}
               departments={departments}
               draftRequest={offerDraft}
               onDataChanged={() => {

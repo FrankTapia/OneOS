@@ -18,12 +18,12 @@
   }
 
   html {
-    overflow-x: hidden;
+    overflow-x: clip;
   }
 
   body {
     margin: 0;
-    overflow-x: hidden;
+    overflow-x: clip;
     font-family: var(--font-sans);
     background-color: var(--color-mcqc-surface);
     color: #1e293b;
