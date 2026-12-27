@@ -30,6 +30,21 @@ export function validateRuc(ruc: string, country: string): string | null {
   return null;
 }
 
+// Regla compartida para Razón Social (mayúsculas y formato exacto EMPRESA, S. A.)
+export function validateLegalNameFormat(name: string): string | null {
+  const upper = name.trim().toUpperCase();
+  if (!upper) return 'Escribe la razón social.';
+  if (/\bSOCIEDAD\s+AN[OÓ]NIMA\b\.?$/i.test(upper)) {
+    return 'No escribas "SOCIEDAD ANONIMA". Usa el formato exacto: EMPRESA, S. A.';
+  }
+  if (/(?:,\s*|\s+)S\.?\s*A\.?$/i.test(upper)) {
+    if (!/, S\. A\.$/.test(upper) || /\s, S\. A\.$/.test(upper)) {
+      return 'Para Sociedad Anónima usa el formato exacto: EMPRESA, S. A. (coma, espacio, S., espacio, A., sin espacio antes de la coma).';
+    }
+  }
+  return null;
+}
+
 // Escapa comodines % _ y \ para filtros ILIKE en PostgREST
 export function escapeLike(s: string): string {
   return s.replace(/[\\%_]/g, (c) => '\\' + c);

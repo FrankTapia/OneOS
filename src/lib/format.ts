@@ -95,3 +95,62 @@ export function usdToNioRound(usdAmount: number, rate: number): number {
 export function nioToUsd(nioAmount: number, rate: number): number {
   return Math.round((toCents(nioAmount) * 10000) / rateInt(rate)) / 100;
 }
+
+export interface CatalogLineInfo {
+  serviceName?: string;
+  mainService?: string | null;
+  subservice?: string | null;
+  productPackage?: string | null;
+  billingPeriod?: string | null;
+  norms?: string[] | null;
+  cycleComplete?: boolean | null;
+}
+
+function normCatalogKey(value?: string | null): string {
+  return (value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toLowerCase();
+}
+
+export function formatServiceLineDescription(info: CatalogLineInfo): string {
+  const parts: string[] = [];
+  const main = (info.mainService || '').trim();
+  const sub = (info.subservice || '').trim();
+  const pkg = (info.productPackage || '').trim();
+  const period = (info.billingPeriod || '').trim();
+
+  const mainKey = normCatalogKey(main);
+  const subKey = normCatalogKey(sub);
+  const omitSub =
+    !sub ||
+    subKey === mainKey ||
+    (mainKey === 'formacion' &&
+      (subKey === 'tema' ||
+        subKey === 'temas' ||
+        subKey === 'temas y normas'));
+
+  if (main) parts.push(main);
+  if (!omitSub) parts.push(sub);
+  if (
+    pkg &&
+    normCatalogKey(pkg) !== subKey &&
+    normCatalogKey(pkg) !== mainKey
+  ) {
+    parts.push(pkg);
+  }
+  if (period) parts.push(period);
+
+  const base = parts.join(' - ') || (info.serviceName || '').trim();
+  const extras: string[] = [];
+
+  if (info.norms && info.norms.length > 0) {
+    extras.push(info.norms.join(', '));
+  }
+  if (info.cycleComplete) {
+    extras.push('Ciclo completo');
+  }
+
+  return [base, ...extras].filter(Boolean).join(' · ');
+}
