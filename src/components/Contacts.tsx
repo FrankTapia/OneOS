@@ -337,8 +337,8 @@ export default function Contacts({
         return;
       }
 
-      const existingIds = new Set(
-        (existingLinks || []).map((row) => row.client_id)
+      const existingIds = new Set<string>(
+        (existingLinks || []).map((row: { client_id: string }) => row.client_id)
       );
 
       const removedIds = Array.from(existingIds).filter(
