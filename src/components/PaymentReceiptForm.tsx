@@ -529,7 +529,7 @@ export default function PaymentReceiptForm({
             available_balance: available,
           };
         })
-        .filter((inv) => inv.available_balance > 0 || existingMap.has(inv.id));
+        .filter((inv: CandidateInvoice) => inv.available_balance > 0 || existingMap.has(inv.id));
 
       setCandidateInvoices(list);
       setLoadingInvoices(false);
