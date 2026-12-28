@@ -92,7 +92,7 @@ function serviceSubservice(service: ServiceItem): string {
   return service.subservice || '';
 }
 
-function isAudit(service: ServiceItem | null): boolean {
+export function isAudit(service: ServiceItem | null): boolean {
   return Boolean(
     service &&
       normalizeText(serviceMain(service)) ===
@@ -100,7 +100,7 @@ function isAudit(service: ServiceItem | null): boolean {
   );
 }
 
-function isTraining(service: ServiceItem | null): boolean {
+export function isTraining(service: ServiceItem | null): boolean {
   return Boolean(
     service &&
       normalizeText(serviceMain(service)) ===
