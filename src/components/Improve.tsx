@@ -929,10 +929,7 @@ export default function Improve({
             </div>
           )}
 
-          <div
-            className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3"
-            autoComplete="off"
-          >
+          <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
             <p className="text-xs font-semibold text-mcqc-dark">
               Credenciales de acceso a Improve
             </p>
