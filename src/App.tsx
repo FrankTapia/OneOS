@@ -178,7 +178,7 @@ export default function App() {
     } else {
       const departmentMap: Record<string, string> = {};
 
-      (departmentsResult.data || []).forEach((item) => {
+      (departmentsResult.data || []).forEach((item: { code: string; name: string }) => {
         departmentMap[item.code] = item.name;
       });
 
@@ -352,7 +352,7 @@ export default function App() {
         <div className="w-full max-w-sm overflow-hidden rounded-2xl bg-white shadow-xl">
           <div className="bg-mcqc-dark p-6 text-center text-white">
             <h1 className="text-2xl font-bold">
-              One OS
+              OneOS
             </h1>
 
             <p className="mt-1 text-xs text-sky-200">
