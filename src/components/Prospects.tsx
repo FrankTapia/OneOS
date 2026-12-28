@@ -17,6 +17,7 @@ import {
   type ServiceItem,
 } from '../lib/types';
 import Modal from './Modal';
+import { isAudit, isTraining } from './OfferItemsEditor';
 import {
   ArrowRight,
   Mail,
