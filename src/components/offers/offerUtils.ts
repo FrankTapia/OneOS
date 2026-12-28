@@ -1,0 +1,234 @@
+import type { KeyboardEvent } from 'react';
+import { todayISO } from '../../lib/format';
+import type { AppSettings, OfferOwner } from '../../lib/settings';
+import type {
+  Company,
+  NormItem,
+  ServiceCatalogOption,
+  ServiceItem,
+  VoidReasonItem,
+} from '../../lib/types';
+import type { OfferItemDraft } from '../OfferItemsEditor';
+
+export type OfferStatus = 'pendiente' | 'en_revision' | 'enviada' | 'anulada';
+export type Stage = 'seguimiento' | 'negociacion' | 'aprobado' | 'perdido';
+
+export interface OfferClient {
+  id: string;
+  legal_name: string;
+  trade_name: string | null;
+  country?: string;
+  ruc: string;
+  is_iva_exempt?: boolean;
+}
+
+export interface ContactOption {
+  id: string;
+  full_name: string;
+  department: string;
+  is_primary: boolean;
+  status: string;
+}
+
+export interface Offer {
+  id: string;
+  client_id: string;
+  contact_id: string | null;
+  service_id: string | null;
+  norms: string[] | null;
+  company: Company;
+  status: OfferStatus;
+  offer_code: string;
+  prepared_date: string;
+  exchange_rate: number;
+  subtotal_usd: number;
+  subtotal_nio: number;
+  iva_rate: number;
+  iva_nio_override: number | null;
+  iva_nio: number;
+  total_nio: number;
+  iva_usd: number;
+  total_usd: number;
+  stage: Stage;
+  description: string | null;
+  owner: string;
+  drive_url: string | null;
+  observations: string | null;
+}
+
+export const OFFER_STATUS: Record<OfferStatus, string> = {
+  pendiente: 'Pendiente',
+  en_revision: 'En revisión',
+  enviada: 'Enviada',
+  anulada: 'Anulada',
+};
+
+export interface OfferItemRow {
+  offer_id: string;
+  service_id: string | null;
+  norms: string[] | null;
+  product_package: string | null;
+  billing_period: string | null;
+  cycle_complete: boolean | null;
+  sort_order: number | null;
+}
+
+export const STAGES: Record<Stage, string> = {
+  seguimiento: 'Seguimiento',
+  negociacion: 'Negociación',
+  aprobado: 'Aprobado',
+  perdido: 'Perdido',
+};
+
+export const STAGE_TEXT: Record<Stage, string> = {
+  seguimiento: 'text-sky-700',
+  negociacion: 'text-amber-700',
+  aprobado: 'text-emerald-700',
+  perdido: 'text-slate-400',
+};
+
+export const OFFER_CODE_PREFIX = 'OTF_';
+
+export const INPUT_CLS =
+  'w-full px-3 py-2 text-sm border border-slate-200 rounded-lg';
+
+export function statusBadgeClass(status: OfferStatus): string {
+  if (status === 'enviada') return 'bg-emerald-100 text-emerald-700';
+  if (status === 'en_revision') return 'bg-amber-100 text-amber-700';
+  if (status === 'anulada') return 'bg-rose-100 text-rose-700';
+  return 'bg-slate-100 text-slate-600';
+}
+
+export function normalizeCatalogText(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toLowerCase();
+}
+
+export function yearOf(dateISO: string): number | null {
+  const y = Number(dateISO.slice(0, 4));
+  return /^\d{4}-\d{2}-\d{2}$/.test(dateISO) && y >= 2000 && y <= 2099
+    ? y
+    : null;
+}
+
+export function nextOfferCode(existing: string[], year: number): string | null {
+  const yy = String(year % 100).padStart(2, '0');
+  const re = new RegExp(`^${OFFER_CODE_PREFIX}${yy}(\\d{3})$`, 'i');
+  let max = 0;
+  for (const code of existing) {
+    const m = re.exec(code.trim());
+    if (m) max = Math.max(max, Number(m[1]));
+  }
+  return max >= 999
+    ? null
+    : `${OFFER_CODE_PREFIX}${yy}${String(max + 1).padStart(3, '0')}`;
+}
+
+export function compareOfferCodeDesc(a: string, b: string): number {
+  return b.trim().localeCompare(a.trim(), undefined, {
+    numeric: true,
+    sensitivity: 'base',
+  });
+}
+
+export function isOlderThanOneMonth(dateISO: string): boolean {
+  const date = new Date(`${dateISO}T00:00:00`);
+  const limit = new Date();
+
+  limit.setHours(0, 0, 0, 0);
+  limit.setMonth(limit.getMonth() - 1);
+
+  return date < limit;
+}
+
+export function validateOfferFlow(
+  status: OfferStatus,
+  stage: Stage
+): string | null {
+  if (status === 'anulada') {
+    return 'Las ofertas anuladas no pueden cambiar de etapa.';
+  }
+
+  if (
+    (status === 'pendiente' || status === 'en_revision') &&
+    stage !== 'seguimiento'
+  ) {
+    return 'Las ofertas pendientes o en revisión solo pueden estar en Seguimiento.';
+  }
+
+  if (stage !== 'seguimiento' && status !== 'enviada') {
+    return 'Para pasar a Negociación, Aprobado o Perdido, la oferta debe estar Enviada.';
+  }
+
+  return null;
+}
+
+export interface FormState {
+  client_id: string;
+  contact_id: string;
+  items: OfferItemDraft[];
+  company: Company;
+  status: OfferStatus;
+  offer_code: string;
+  prepared_date: string;
+  iva_exempt: boolean;
+  iva_override: string;
+  stage: Stage;
+  description: string;
+  owner: string;
+  drive_url: string;
+  observations: string;
+}
+
+export const emptyOfferItem = (): OfferItemDraft => ({
+  service_id: '',
+  norms: [],
+  total: '',
+  currency: 'USD',
+});
+
+export const emptyForm = (): FormState => ({
+  client_id: '',
+  contact_id: '',
+  items: [emptyOfferItem()],
+  company: 'MC',
+  status: 'pendiente',
+  offer_code: '',
+  prepared_date: todayISO(),
+  iva_exempt: false,
+  iva_override: '',
+  stage: 'seguimiento',
+  description: '',
+  owner: '',
+  drive_url: '',
+  observations: '',
+});
+
+export const noEnter = (e: KeyboardEvent<HTMLElement>) => {
+  if (e.key === 'Enter') e.preventDefault();
+};
+
+export interface OfferDraftRequest {
+  token: number;
+  clientId?: string;
+  serviceId?: string;
+  norms?: string[];
+  description?: string;
+}
+
+export interface OffersProps {
+  clients: OfferClient[];
+  settings: AppSettings;
+  owners: OfferOwner[];
+  services: ServiceItem[];
+  catalogOptions: ServiceCatalogOption[];
+  norms: NormItem[];
+  voidReasons: VoidReasonItem[];
+  departments: Record<string, string>;
+  draftRequest?: OfferDraftRequest | null;
+  onDataChanged: () => void;
+  onOpenOperations: () => void;
+}
