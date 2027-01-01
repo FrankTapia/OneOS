@@ -1,4 +1,11 @@
-import { Ban, ExternalLink, Pencil, RotateCcw } from 'lucide-react';
+import {
+  Ban,
+  ExternalLink,
+  FileDown,
+  FileText,
+  Pencil,
+  RotateCcw,
+} from 'lucide-react';
 import { fmtDate, fmtPercent, nio, usd } from '../../lib/format';
 import {
   isOlderThanOneMonth,
@@ -22,8 +29,88 @@ interface OffersKanbanViewProps {
   onDropStage: (offerId: string, stage: Stage) => void;
   onToggleStage: (stage: Stage) => void;
   onEdit: (offer: Offer) => void;
+  onPrint: (offer: Offer) => void;
+  onWord: (offer: Offer) => void | Promise<void>;
   onVoid: (offer: Offer) => void;
   onReopen: (offer: Offer) => void;
+}
+
+function OfferActions({
+  offer,
+  reopeningId,
+  voidingId,
+  onEdit,
+  onPrint,
+  onWord,
+  onVoid,
+  onReopen,
+}: {
+  offer: Offer;
+  reopeningId: string | null;
+  voidingId: string | null;
+  onEdit: (offer: Offer) => void;
+  onPrint: (offer: Offer) => void;
+  onWord: (offer: Offer) => void | Promise<void>;
+  onVoid: (offer: Offer) => void;
+  onReopen: (offer: Offer) => void;
+}) {
+  return (
+    <div className="grid w-[58px] shrink-0 grid-cols-2 gap-1">
+      <button
+        type="button"
+        onClick={() => onEdit(offer)}
+        className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
+        title="Editar oferta"
+        aria-label="Editar oferta"
+      >
+        <Pencil className="h-4 w-4" />
+      </button>
+
+      {offer.status === 'anulada' ? (
+        <button
+          type="button"
+          onClick={() => onReopen(offer)}
+          disabled={reopeningId === offer.id}
+          className="rounded-lg p-1.5 text-mcqc-petrol hover:bg-slate-100 disabled:opacity-50"
+          title="Reabrir oferta"
+          aria-label="Reabrir oferta"
+        >
+          <RotateCcw className="h-4 w-4" />
+        </button>
+      ) : (
+        <button
+          type="button"
+          onClick={() => onVoid(offer)}
+          disabled={voidingId === offer.id}
+          className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50 disabled:opacity-30"
+          title="Anular oferta"
+          aria-label="Anular oferta"
+        >
+          <Ban className="h-4 w-4" />
+        </button>
+      )}
+
+      <button
+        type="button"
+        onClick={() => onPrint(offer)}
+        className="rounded-lg p-1.5 text-mcqc-petrol hover:bg-slate-100"
+        title="Generar oferta en PDF"
+        aria-label="Generar oferta en PDF"
+      >
+        <FileDown className="h-4 w-4" />
+      </button>
+
+      <button
+        type="button"
+        onClick={() => void onWord(offer)}
+        className="rounded-lg p-1.5 text-indigo-600 hover:bg-indigo-50"
+        title="Descargar oferta en Word"
+        aria-label="Descargar oferta en Word"
+      >
+        <FileText className="h-4 w-4" />
+      </button>
+    </div>
+  );
 }
 
 export default function OffersKanbanView({
@@ -38,17 +125,24 @@ export default function OffersKanbanView({
   onDropStage,
   onToggleStage,
   onEdit,
+  onPrint,
+  onWord,
   onVoid,
   onReopen,
 }: OffersKanbanViewProps) {
   return (
     <div className="grid grid-cols-1 gap-4 xl:grid-cols-4">
       {(Object.keys(STAGES) as Stage[]).map((stage) => {
-        const stageOffers = offers.filter((offer) => offer.stage === stage);
+        const stageOffers = offers.filter(
+          (offer) => offer.stage === stage
+        );
 
         const stageUsd = stageOffers
           .filter((offer) => offer.status !== 'anulada')
-          .reduce((sum, offer) => sum + offer.subtotal_usd, 0);
+          .reduce(
+            (sum, offer) => sum + offer.subtotal_usd,
+            0
+          );
 
         return (
           <section
@@ -65,18 +159,23 @@ export default function OffersKanbanView({
           >
             <div className="mb-3">
               <div className="flex items-center justify-between gap-2">
-                <h2 className={`text-sm font-bold ${STAGE_TEXT[stage]}`}>
+                <h2
+                  className={`text-sm font-bold ${STAGE_TEXT[stage]}`}
+                >
                   {STAGES[stage]}
                 </h2>
 
                 <div className="flex items-center gap-2">
-                  {(stage === 'aprobado' || stage === 'perdido') && (
+                  {(stage === 'aprobado' ||
+                    stage === 'perdido') && (
                     <button
                       type="button"
                       onClick={() => onToggleStage(stage)}
                       className="flex h-6 w-6 items-center justify-center rounded-full bg-white text-lg font-bold text-slate-600 hover:bg-slate-200"
                       title={
-                        collapsedStages.has(stage) ? 'Expandir' : 'Resumir'
+                        collapsedStages.has(stage)
+                          ? 'Expandir'
+                          : 'Resumir'
                       }
                     >
                       {collapsedStages.has(stage) ? '+' : '−'}
@@ -101,7 +200,9 @@ export default function OffersKanbanView({
                     key={offer.id}
                     draggable={offer.status !== 'anulada'}
                     onDragStart={() => {
-                      if (offer.status !== 'anulada') onDragStart(offer.id);
+                      if (offer.status !== 'anulada') {
+                        onDragStart(offer.id);
+                      }
                     }}
                     onDragEnd={onDragEnd}
                     className={`rounded-xl border border-slate-200 p-3 shadow-sm ${
@@ -120,50 +221,29 @@ export default function OffersKanbanView({
                           }`}
                         >
                           {offer.offer_code}
+
                           <span className="ml-2 text-xs font-normal text-slate-500">
-                            {offer.company} · {fmtDate(offer.prepared_date)}
+                            {offer.company} ·{' '}
+                            {fmtDate(offer.prepared_date)}
                           </span>
                         </p>
 
                         <p className="truncate text-sm text-slate-700">
-                          {clientName.get(offer.client_id) || 'Cliente'}
+                          {clientName.get(offer.client_id) ||
+                            'Cliente'}
                         </p>
                       </div>
 
-                      <div className="flex shrink-0 gap-1">
-                        <button
-                          type="button"
-                          onClick={() => onEdit(offer)}
-                          className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"
-                          title="Editar oferta"
-                        >
-                          <Pencil className="h-4 w-4" />
-                        </button>
-
-                        {offer.status === 'anulada' ? (
-                          <button
-                            type="button"
-                            onClick={() => onReopen(offer)}
-                            disabled={reopeningId === offer.id}
-                            className="rounded-lg p-2 text-mcqc-petrol hover:bg-slate-100 disabled:opacity-50"
-                            title="Reabrir oferta"
-                            aria-label="Reabrir oferta"
-                          >
-                            <RotateCcw className="h-4 w-4" />
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => onVoid(offer)}
-                            disabled={voidingId === offer.id}
-                            className="rounded-lg p-2 text-rose-600 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-30"
-                            title="Anular oferta"
-                            aria-label="Anular oferta"
-                          >
-                            <Ban className="h-4 w-4" />
-                          </button>
-                        )}
-                      </div>
+                      <OfferActions
+                        offer={offer}
+                        reopeningId={reopeningId}
+                        voidingId={voidingId}
+                        onEdit={onEdit}
+                        onPrint={onPrint}
+                        onWord={onWord}
+                        onVoid={onVoid}
+                        onReopen={onReopen}
+                      />
                     </div>
 
                     <p
@@ -181,7 +261,9 @@ export default function OffersKanbanView({
                     key={offer.id}
                     draggable={offer.status !== 'anulada'}
                     onDragStart={() => {
-                      if (offer.status !== 'anulada') onDragStart(offer.id);
+                      if (offer.status !== 'anulada') {
+                        onDragStart(offer.id);
+                      }
                     }}
                     onDragEnd={onDragEnd}
                     className={`rounded-xl border border-slate-200 p-3 shadow-sm ${
@@ -200,10 +282,12 @@ export default function OffersKanbanView({
                           }`}
                         >
                           {offer.offer_code}
+
                           <span
                             className={`ml-2 text-xs ${
-                              isOlderThanOneMonth(offer.prepared_date) &&
-                              offer.status !== 'anulada'
+                              isOlderThanOneMonth(
+                                offer.prepared_date
+                              ) && offer.status !== 'anulada'
                                 ? 'font-semibold text-rose-600'
                                 : 'font-normal text-slate-500'
                             }`}
@@ -213,7 +297,8 @@ export default function OffersKanbanView({
                         </p>
 
                         <p className="truncate text-sm font-medium text-slate-700">
-                          {clientName.get(offer.client_id) || 'Cliente'}
+                          {clientName.get(offer.client_id) ||
+                            'Cliente'}
                         </p>
 
                         <span
@@ -225,51 +310,29 @@ export default function OffersKanbanView({
                         </span>
                       </div>
 
-                      <div className="flex shrink-0 items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => onEdit(offer)}
-                          className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"
-                          title="Editar oferta"
-                        >
-                          <Pencil className="h-4 w-4" />
-                        </button>
-
-                        {offer.status === 'anulada' ? (
-                          <button
-                            type="button"
-                            onClick={() => onReopen(offer)}
-                            disabled={reopeningId === offer.id}
-                            className="rounded-lg p-2 text-mcqc-petrol hover:bg-slate-100 disabled:opacity-50"
-                            title="Reabrir oferta"
-                            aria-label="Reabrir oferta"
-                          >
-                            <RotateCcw className="h-4 w-4" />
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => onVoid(offer)}
-                            disabled={voidingId === offer.id}
-                            className="rounded-lg p-2 text-rose-600 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-30"
-                            title="Anular oferta"
-                            aria-label="Anular oferta"
-                          >
-                            <Ban className="h-4 w-4" />
-                          </button>
-                        )}
-                      </div>
+                      <OfferActions
+                        offer={offer}
+                        reopeningId={reopeningId}
+                        voidingId={voidingId}
+                        onEdit={onEdit}
+                        onPrint={onPrint}
+                        onWord={onWord}
+                        onVoid={onVoid}
+                        onReopen={onReopen}
+                      />
                     </div>
 
                     <div className="mt-3 border-t border-slate-100 pt-2">
                       <div>
-                        <p className="text-[10px] text-slate-400">Subtotal</p>
+                        <p className="text-[10px] text-slate-400">
+                          Subtotal
+                        </p>
 
                         <p className="font-mono text-sm font-semibold text-mcqc-dark">
                           {nio(offer.subtotal_nio)}
                         </p>
 
-                        <p className="text-xs font-mono text-slate-500">
+                        <p className="font-mono text-xs text-slate-500">
                           {usd(offer.subtotal_usd)}
                         </p>
                       </div>
@@ -290,7 +353,9 @@ export default function OffersKanbanView({
                         </div>
 
                         <div className="text-right">
-                          <p className="text-[10px] text-slate-400">Total</p>
+                          <p className="text-[10px] text-slate-400">
+                            Total
+                          </p>
 
                           <p className="font-mono text-sm font-bold text-mcqc-dark">
                             {nio(offer.total_nio)}

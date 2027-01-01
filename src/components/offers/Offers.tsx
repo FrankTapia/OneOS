@@ -19,6 +19,8 @@ import {
 import { FALLBACK_VOID_REASONS } from '../../lib/settings';
 import type { Company } from '../../lib/types';
 import OfferFormModal from './OfferFormModal';
+import { printOfferPdf } from './OfferPrint';
+import { downloadOfferWord } from './OfferWord';
 import OffersKanbanView from './OffersKanbanView';
 import OffersListView from './OffersListView';
 import OfferStatusModals from './OfferStatusModals';
@@ -94,6 +96,18 @@ export default function Offers({
   const [saving, setSaving] = useState(false);
   const [loadingItems, setLoadingItems] = useState(false);
   const [currentOwnerName, setCurrentOwnerName] = useState('');
+  const [currentUserEmail, setCurrentUserEmail] = useState('');
+  const [currentUserName, setCurrentUserName] = useState('');
+  const [contactDetails, setContactDetails] = useState(
+    new Map<
+      string,
+      {
+        full_name: string;
+        email: string | null;
+        whatsapp: string | null;
+      }
+    >()
+  );
 
   const [suggestedCode, setSuggestedCode] = useState<string | null>(null);
   const codeEdited = useRef(false);
@@ -329,6 +343,8 @@ export default function Offers({
       return;
     }
 
+    setCurrentUserEmail(user.email || '');
+
     const { data, error } = await supabase
       .from('user_roles')
       .select('full_name, active')
@@ -348,6 +364,7 @@ export default function Offers({
     }
 
     setCurrentOwnerName(data.full_name.trim());
+    setCurrentUserName(data.full_name.trim());
   }
 
   async function loadOffers() {
@@ -376,11 +393,13 @@ export default function Offers({
       );
     }
     const [{ data: cs }, { data: itemRows }] = await Promise.all([
-      supabase.from('contact_people').select('id, first_name, last_name'),
+      supabase
+        .from('contact_people')
+        .select('id, first_name, last_name, email, whatsapp'),
       supabase
         .from('offer_items')
         .select(
-          'offer_id, service_id, norms, product_package, billing_period, cycle_complete, sort_order'
+          'offer_id, service_id, norms, product_package, billing_period, cycle_complete, line_total_usd, line_total_nio, sort_order'
         )
         .order('sort_order', { ascending: true }),
     ]);
@@ -390,6 +409,19 @@ export default function Offers({
         (cs || []).map((person: any) => [
           person.id,
           `${person.first_name} ${person.last_name}`.trim(),
+        ])
+      )
+    );
+
+    setContactDetails(
+      new Map(
+        (cs || []).map((person: any) => [
+          person.id,
+          {
+            full_name: `${person.first_name} ${person.last_name}`.trim(),
+            email: person.email || null,
+            whatsapp: person.whatsapp || null,
+          },
         ])
       )
     );
@@ -1124,6 +1156,16 @@ export default function Offers({
       return next;
     });
 
+    setContactDetails((current) => {
+      const next = new Map(current);
+      next.set(newContact.id, {
+        full_name: newContact.full_name,
+        email: person.email || null,
+        whatsapp: person.whatsapp || null,
+      });
+      return next;
+    });
+
     setField('contact_id', person.id);
 
     onDataChanged();
@@ -1234,6 +1276,50 @@ export default function Offers({
   const contactOptions = clientContacts.filter(
     (c) => c.status === 'active' || c.id === form.contact_id
   );
+
+  function buildOfferExportData(offer: Offer) {
+    const client =
+      clients.find((item) => item.id === offer.client_id) || null;
+
+    const contact = offer.contact_id
+      ? contactDetails.get(offer.contact_id) || null
+      : null;
+
+    const items = (offerItemsMap.get(offer.id) || []).map((item) => {
+      const service = services.find(
+        (serviceItem) => serviceItem.id === item.service_id
+      );
+
+      return {
+        ...item,
+        service_name: service?.name || '',
+        main_service:
+          service?.main_service || service?.category || '',
+        subservice: service?.subservice || '',
+        line_total_usd: Number(item.line_total_usd || 0),
+        line_total_nio: Number(item.line_total_nio || 0),
+      };
+    });
+
+    return {
+      offer,
+      items,
+      client,
+      contact,
+      user: {
+        name: currentUserName || offer.owner,
+        email: currentUserEmail,
+      },
+    };
+  }
+
+  function printOffer(offer: Offer) {
+    void printOfferPdf(buildOfferExportData(offer));
+  }
+
+  async function exportOfferWord(offer: Offer) {
+    await downloadOfferWord(buildOfferExportData(offer));
+  }
 
   if (loading)
     return <p className="text-sm text-slate-500">Cargando ofertas...</p>;
@@ -1415,6 +1501,8 @@ export default function Offers({
           voidingId={voidingId}
           reopeningId={reopeningId}
           onEdit={(offer) => openForm(offer)}
+          onPrint={printOffer}
+          onWord={exportOfferWord}
           onVoid={openVoidOffer}
           onReopen={openReopenOffer}
         />
@@ -1434,6 +1522,8 @@ export default function Offers({
           }}
           onToggleStage={toggleStage}
           onEdit={(offer) => openForm(offer)}
+          onPrint={printOffer}
+          onWord={exportOfferWord}
           onVoid={openVoidOffer}
           onReopen={openReopenOffer}
         />

@@ -66,10 +66,15 @@ export const OFFER_STATUS: Record<OfferStatus, string> = {
 export interface OfferItemRow {
   offer_id: string;
   service_id: string | null;
+  service_name?: string;
+  main_service?: string | null;
+  subservice?: string | null;
   norms: string[] | null;
   product_package: string | null;
   billing_period: string | null;
   cycle_complete: boolean | null;
+  line_total_usd?: number | null;
+  line_total_nio?: number | null;
   sort_order: number | null;
 }
 

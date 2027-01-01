@@ -1,4 +1,11 @@
-import { Ban, ExternalLink, Pencil, RotateCcw } from 'lucide-react';
+import {
+  Ban,
+  ExternalLink,
+  FileDown,
+  FileText,
+  Pencil,
+  RotateCcw,
+} from 'lucide-react';
 import { fmtDate, nio, usd } from '../../lib/format';
 import {
   isOlderThanOneMonth,
@@ -16,6 +23,8 @@ interface OffersListViewProps {
   voidingId: string | null;
   reopeningId: string | null;
   onEdit: (offer: Offer) => void;
+  onPrint: (offer: Offer) => void;
+  onWord: (offer: Offer) => void | Promise<void>;
   onVoid: (offer: Offer) => void;
   onReopen: (offer: Offer) => void;
 }
@@ -27,12 +36,14 @@ export default function OffersListView({
   voidingId,
   reopeningId,
   onEdit,
+  onPrint,
+  onWord,
   onVoid,
   onReopen,
 }: OffersListViewProps) {
   return (
-    <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-      <div className="hidden lg:grid lg:grid-cols-[110px_84px_1fr_125px_140px_130px_96px] gap-3 px-4 py-2.5 bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+    <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+      <div className="hidden gap-3 border-b border-slate-200 bg-slate-50 px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500 lg:grid lg:grid-cols-[110px_84px_1fr_125px_140px_130px_120px]">
         <span>Código</span>
         <span>Fecha</span>
         <span>Cliente / Descripción</span>
@@ -46,9 +57,13 @@ export default function OffersListView({
         {offers.map((offer) => {
           const serviceLines = describeOfferLines(offer);
           const primaryLine = serviceLines[0] || '';
-          const extraLinesCount = Math.max(0, serviceLines.length - 1);
+          const extraLinesCount = Math.max(
+            0,
+            serviceLines.length - 1
+          );
           const scopeNote = offer.description?.trim() || '';
-          const clientLabel = clientName.get(offer.client_id) || 'Cliente';
+          const clientLabel =
+            clientName.get(offer.client_id) || 'Cliente';
           const isVoided = offer.status === 'anulada';
           const badgeCls = statusBadgeClass(offer.status);
 
@@ -56,30 +71,39 @@ export default function OffersListView({
             <div
               key={offer.id}
               className={`transition-colors ${
-                isVoided ? 'bg-slate-50/70 opacity-75' : 'hover:bg-slate-50/70'
+                isVoided
+                  ? 'bg-slate-50/70 opacity-75'
+                  : 'hover:bg-slate-50/70'
               }`}
             >
-              {/* Escritorio */}
-              <div className="hidden lg:grid lg:grid-cols-[110px_84px_1fr_125px_140px_130px_96px] gap-3 px-4 py-2.5 items-center text-sm">
+              <div className="hidden items-center gap-3 px-4 py-2.5 text-sm lg:grid lg:grid-cols-[110px_84px_1fr_125px_140px_130px_120px]">
                 <div className="min-w-0">
                   <span
                     className={`font-mono font-semibold text-mcqc-dark ${
-                      isVoided ? 'line-through text-slate-400' : ''
+                      isVoided
+                        ? 'text-slate-400 line-through'
+                        : ''
                     }`}
                   >
                     {offer.offer_code}
                   </span>
-                  <p className="text-[10px] font-medium text-slate-400 leading-tight">
+
+                  <p className="text-[10px] font-medium leading-tight text-slate-400">
                     {offer.company}
+
                     {offer.iva_rate === 0 && (
-                      <span className="text-amber-700"> · Exonerada</span>
+                      <span className="text-amber-700">
+                        {' '}
+                        · Exonerada
+                      </span>
                     )}
                   </p>
                 </div>
 
                 <span
-                  className={`text-xs font-mono tabular-nums ${
-                    isOlderThanOneMonth(offer.prepared_date) && !isVoided
+                  className={`font-mono text-xs tabular-nums ${
+                    isOlderThanOneMonth(offer.prepared_date) &&
+                    !isVoided
                       ? 'font-semibold text-rose-600'
                       : 'text-slate-500'
                   }`}
@@ -88,24 +112,27 @@ export default function OffersListView({
                 </span>
 
                 <div className="min-w-0">
-                  <p className="font-medium text-mcqc-dark truncate">
+                  <p className="truncate font-medium text-mcqc-dark">
                     {clientLabel}
                   </p>
+
                   {primaryLine && (
                     <p
-                      className="text-xs text-slate-600 truncate"
+                      className="truncate text-xs text-slate-600"
                       title={serviceLines.join('\n')}
                     >
                       {primaryLine}
+
                       {extraLinesCount > 0 && (
-                        <span className="ml-1 text-mcqc-petrol font-medium">
+                        <span className="ml-1 font-medium text-mcqc-petrol">
                           (+{extraLinesCount} más)
                         </span>
                       )}
                     </p>
                   )}
+
                   {scopeNote && (
-                    <p className="text-[11px] text-slate-400 truncate italic">
+                    <p className="truncate text-[11px] italic text-slate-400">
                       {scopeNote}
                     </p>
                   )}
@@ -114,12 +141,15 @@ export default function OffersListView({
                 <div className="text-right font-mono tabular-nums">
                   <p
                     className={`text-sm font-semibold leading-tight ${
-                      isVoided ? 'line-through text-slate-400' : 'text-mcqc-dark'
+                      isVoided
+                        ? 'text-slate-400 line-through'
+                        : 'text-mcqc-dark'
                     }`}
                   >
                     {usd(offer.subtotal_usd)}
                   </p>
-                  <p className="text-[11px] text-slate-400 leading-tight">
+
+                  <p className="text-[11px] leading-tight text-slate-400">
                     {nio(offer.subtotal_nio)}
                   </p>
                 </div>
@@ -130,6 +160,7 @@ export default function OffersListView({
                   >
                     {STAGES[offer.stage]}
                   </p>
+
                   <span
                     className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${badgeCls}`}
                   >
@@ -137,7 +168,7 @@ export default function OffersListView({
                   </span>
                 </div>
 
-                <span className="text-xs text-slate-600 truncate">
+                <span className="truncate text-xs text-slate-600">
                   {offer.owner}
                 </span>
 
@@ -147,63 +178,90 @@ export default function OffersListView({
                       href={offer.drive_url}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="p-1.5 text-mcqc-petrol hover:bg-slate-100 rounded-lg"
+                      className="rounded-lg p-1.5 text-mcqc-petrol hover:bg-slate-100"
                       title="Abrir documento"
                     >
-                      <ExternalLink className="w-4 h-4" />
+                      <ExternalLink className="h-4 w-4" />
                     </a>
                   )}
+
+                  <button
+                    type="button"
+                    onClick={() => onPrint(offer)}
+                    className="rounded-lg p-1.5 text-mcqc-petrol hover:bg-slate-100"
+                    title="Generar oferta en PDF"
+                    aria-label="Generar oferta en PDF"
+                  >
+                    <FileDown className="h-4 w-4" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void onWord(offer)}
+                    className="rounded-lg p-1.5 text-indigo-600 hover:bg-indigo-50"
+                    title="Descargar oferta en Word"
+                    aria-label="Descargar oferta en Word"
+                  >
+                    <FileText className="h-4 w-4" />
+                  </button>
+
                   <button
                     type="button"
                     onClick={() => onEdit(offer)}
-                    className="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg"
+                    className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
                     title="Editar oferta"
                   >
-                    <Pencil className="w-4 h-4" />
+                    <Pencil className="h-4 w-4" />
                   </button>
+
                   {isVoided ? (
                     <button
                       type="button"
                       onClick={() => onReopen(offer)}
                       disabled={reopeningId === offer.id}
-                      className="p-1.5 text-mcqc-petrol hover:bg-slate-100 rounded-lg disabled:opacity-50"
+                      className="rounded-lg p-1.5 text-mcqc-petrol hover:bg-slate-100 disabled:opacity-50"
                       title="Reabrir oferta"
                       aria-label="Reabrir oferta"
                     >
-                      <RotateCcw className="w-4 h-4" />
+                      <RotateCcw className="h-4 w-4" />
                     </button>
                   ) : (
                     <button
                       type="button"
                       onClick={() => onVoid(offer)}
                       disabled={voidingId === offer.id}
-                      className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg disabled:cursor-not-allowed disabled:opacity-30"
+                      className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-30"
                       title="Anular oferta"
                       aria-label="Anular oferta"
                     >
-                      <Ban className="w-4 h-4" />
+                      <Ban className="h-4 w-4" />
                     </button>
                   )}
                 </div>
               </div>
 
-              {/* Móvil */}
-              <div className="lg:hidden p-3.5 space-y-2">
+              <div className="space-y-2 p-3.5 lg:hidden">
                 <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-sm min-w-0">
+                  <div className="flex min-w-0 items-center gap-2 text-sm">
                     <span
                       className={`font-mono font-semibold text-mcqc-dark ${
-                        isVoided ? 'line-through text-slate-400' : ''
+                        isVoided
+                          ? 'text-slate-400 line-through'
+                          : ''
                       }`}
                     >
                       {offer.offer_code}
                     </span>
+
                     <span className="text-[11px] text-slate-400">
                       {offer.company}
                     </span>
+
                     <span
-                      className={`text-xs font-mono tabular-nums ${
-                        isOlderThanOneMonth(offer.prepared_date) && !isVoided
+                      className={`font-mono text-xs tabular-nums ${
+                        isOlderThanOneMonth(
+                          offer.prepared_date
+                        ) && !isVoided
                           ? 'font-semibold text-rose-600'
                           : 'text-slate-500'
                       }`}
@@ -211,47 +269,70 @@ export default function OffersListView({
                       {fmtDate(offer.prepared_date)}
                     </span>
                   </div>
-                  <div className="flex items-center gap-1 shrink-0">
+
+                  <div className="flex shrink-0 items-center gap-1">
                     {offer.drive_url && (
                       <a
                         href={offer.drive_url}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="p-1.5 text-mcqc-petrol hover:bg-slate-100 rounded-lg"
+                        className="rounded-lg p-1.5 text-mcqc-petrol hover:bg-slate-100"
                         title="Abrir documento"
                       >
-                        <ExternalLink className="w-4 h-4" />
+                        <ExternalLink className="h-4 w-4" />
                       </a>
                     )}
+
+                    <button
+                      type="button"
+                      onClick={() => onPrint(offer)}
+                      className="rounded-lg p-1.5 text-mcqc-petrol hover:bg-slate-100"
+                      title="Generar oferta en PDF"
+                      aria-label="Generar oferta en PDF"
+                    >
+                      <FileDown className="h-4 w-4" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => void onWord(offer)}
+                      className="rounded-lg p-1.5 text-indigo-600 hover:bg-indigo-50"
+                      title="Descargar oferta en Word"
+                      aria-label="Descargar oferta en Word"
+                    >
+                      <FileText className="h-4 w-4" />
+                    </button>
+
                     <button
                       type="button"
                       onClick={() => onEdit(offer)}
-                      className="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg"
+                      className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
                       title="Editar oferta"
                     >
-                      <Pencil className="w-4 h-4" />
+                      <Pencil className="h-4 w-4" />
                     </button>
+
                     {isVoided ? (
                       <button
                         type="button"
                         onClick={() => onReopen(offer)}
                         disabled={reopeningId === offer.id}
-                        className="p-1.5 text-mcqc-petrol hover:bg-slate-100 rounded-lg disabled:opacity-50"
+                        className="rounded-lg p-1.5 text-mcqc-petrol hover:bg-slate-100 disabled:opacity-50"
                         title="Reabrir oferta"
                         aria-label="Reabrir oferta"
                       >
-                        <RotateCcw className="w-4 h-4" />
+                        <RotateCcw className="h-4 w-4" />
                       </button>
                     ) : (
                       <button
                         type="button"
                         onClick={() => onVoid(offer)}
                         disabled={voidingId === offer.id}
-                        className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg disabled:cursor-not-allowed disabled:opacity-30"
+                        className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-30"
                         title="Anular oferta"
                         aria-label="Anular oferta"
                       >
-                        <Ban className="w-4 h-4" />
+                        <Ban className="h-4 w-4" />
                       </button>
                     )}
                   </div>
@@ -259,36 +340,43 @@ export default function OffersListView({
 
                 <div className="flex items-baseline justify-between gap-3">
                   <div className="min-w-0">
-                    <p className="text-sm font-medium text-mcqc-dark truncate">
+                    <p className="truncate text-sm font-medium text-mcqc-dark">
                       {clientLabel}
                     </p>
+
                     {primaryLine && (
                       <p
-                        className="text-xs text-slate-600 truncate"
+                        className="truncate text-xs text-slate-600"
                         title={serviceLines.join('\n')}
                       >
                         {primaryLine}
+
                         {extraLinesCount > 0 && (
-                          <span className="ml-1 text-mcqc-petrol font-medium">
+                          <span className="ml-1 font-medium text-mcqc-petrol">
                             (+{extraLinesCount} más)
                           </span>
                         )}
                       </p>
                     )}
+
                     {scopeNote && (
-                      <p className="text-[11px] text-slate-400 truncate italic">
+                      <p className="truncate text-[11px] italic text-slate-400">
                         {scopeNote}
                       </p>
                     )}
                   </div>
-                  <div className="text-right font-mono tabular-nums shrink-0">
+
+                  <div className="shrink-0 text-right font-mono tabular-nums">
                     <p
                       className={`text-sm font-bold ${
-                        isVoided ? 'line-through text-slate-400' : 'text-mcqc-dark'
+                        isVoided
+                          ? 'text-slate-400 line-through'
+                          : 'text-mcqc-dark'
                       }`}
                     >
                       {usd(offer.subtotal_usd)}
                     </p>
+
                     <p className="text-[11px] text-slate-400">
                       {nio(offer.subtotal_nio)}
                     </p>
@@ -302,13 +390,15 @@ export default function OffersListView({
                     >
                       {STAGES[offer.stage]}
                     </span>
+
                     <span
                       className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${badgeCls}`}
                     >
                       {OFFER_STATUS[offer.status]}
                     </span>
                   </div>
-                  <span className="text-slate-500 truncate">
+
+                  <span className="truncate text-slate-500">
                     {offer.owner}
                   </span>
                 </div>
@@ -318,7 +408,7 @@ export default function OffersListView({
         })}
 
         {offers.length === 0 && (
-          <p className="text-sm text-slate-500 p-8 text-center">
+          <p className="p-8 text-center text-sm text-slate-500">
             No hay ofertas en esta vista.
           </p>
         )}
