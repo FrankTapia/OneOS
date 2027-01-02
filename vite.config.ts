@@ -1,33 +1,21 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
-import {execSync} from 'child_process';
 import fs from 'fs';
 import path from 'path';
-import {defineConfig} from 'vite';
+import {defineConfig, loadEnv} from 'vite';
 
-// Versión que se muestra en el login: último tag de GitHub (ej. v1.2.0).
-// Si no hay tags o git no está disponible, usa v1.0.0.
-function getAppVersion(): string {
-  if (process.env.VITE_APP_VERSION) {
-    return process.env.VITE_APP_VERSION;
-  }
-  try {
-    const tag = execSync('git describe --tags --abbrev=0', {stdio: ['ignore', 'pipe', 'ignore']})
-      .toString()
-      .trim();
-    if (tag) {
-      return tag.startsWith('v') ? tag : `v${tag}`;
-    }
-  } catch {
-    // sin git o sin tags: se usa el valor por defecto
-  }
-  return 'v1.0.0';
-}
+export default defineConfig(({mode}) => {
+  const env = loadEnv(mode, process.cwd(), 'VITE_');
+  const rawVersion = (env.VITE_APP_VERSION || process.env.VITE_APP_VERSION || '3.5.0').trim();
+  const appVersion = rawVersion.startsWith('v') ? rawVersion : `v${rawVersion}`;
+  const supabaseUrl = (env.VITE_SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
+  const supabaseAnonKey = (env.VITE_SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || '').trim();
 
-export default defineConfig(() => {
   return {
     define: {
-      'import.meta.env.VITE_APP_VERSION': JSON.stringify(getAppVersion()),
+      'import.meta.env.VITE_APP_VERSION': JSON.stringify(appVersion),
+      'import.meta.env.VITE_SUPABASE_URL': JSON.stringify(supabaseUrl),
+      'import.meta.env.VITE_SUPABASE_ANON_KEY': JSON.stringify(supabaseAnonKey),
     },
     plugins: [
       react(),
@@ -51,7 +39,13 @@ export default defineConfig(() => {
         },
       },
     ],
+    // Pre-bundle pre-installed React hook libraries at boot so lazy discovery
+    // with HMR disabled cannot split React across mismatched .vite/deps hashes.
+    optimizeDeps: {
+      include: ['react', 'react-dom', 'react-dom/client', 'lucide-react'],
+    },
     resolve: {
+      dedupe: ['react', 'react-dom'],
       alias: {
         '@': path.resolve(__dirname, '.'),
       },
