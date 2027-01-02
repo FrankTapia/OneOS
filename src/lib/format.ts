@@ -123,9 +123,15 @@ export function formatServiceLineDescription(info: CatalogLineInfo): string {
 
   const mainKey = normCatalogKey(main);
   const subKey = normCatalogKey(sub);
+  const pkgKey = normCatalogKey(pkg);
+  const isQcYearOrRange = /^\d{4}(\s*[–-]\s*\d{4})?$/.test(period);
+  const isFollowupStage = /^seguimiento\s+[12]$/i.test(pkgKey);
+  const isCycle3Pkg = pkgKey === 'ciclo completo 3 anos';
+
   const omitSub =
     !sub ||
     subKey === mainKey ||
+    (isFollowupStage && subKey.includes('seguimiento')) ||
     (mainKey === 'formacion' &&
       (subKey === 'tema' ||
         subKey === 'temas' ||
@@ -135,20 +141,33 @@ export function formatServiceLineDescription(info: CatalogLineInfo): string {
   if (!omitSub) parts.push(sub);
   if (
     pkg &&
-    normCatalogKey(pkg) !== subKey &&
-    normCatalogKey(pkg) !== mainKey
+    !isCycle3Pkg &&
+    pkgKey !== subKey &&
+    pkgKey !== mainKey
   ) {
     parts.push(pkg);
   }
-  if (period) parts.push(period);
+  if (period && !isQcYearOrRange) {
+    parts.push(period);
+  }
 
-  const base = parts.join(' - ') || (info.serviceName || '').trim();
+  let base = parts.join(' - ') || (info.serviceName || '').trim();
+  if (period && isQcYearOrRange) {
+    if (isCycle3Pkg) {
+      base = [base, `Ciclo completo 3 años ${period}`].filter(Boolean).join(' - ');
+    } else {
+      base = [base, period].filter(Boolean).join(' - ');
+    }
+  } else if (isCycle3Pkg) {
+    base = [base, 'Ciclo completo 3 años'].filter(Boolean).join(' - ');
+  }
+
   const extras: string[] = [];
 
   if (info.norms && info.norms.length > 0) {
     extras.push(info.norms.join(', '));
   }
-  if (info.cycleComplete) {
+  if (info.cycleComplete && !isCycle3Pkg) {
     extras.push('Ciclo completo');
   }
 
