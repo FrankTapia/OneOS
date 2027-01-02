@@ -22,7 +22,11 @@ import {
 } from '../../lib/format';
 import logoMc from '../../assets/logos/logo-mc.png';
 import logoQc from '../../assets/logos/logo-qc.png';
-import type { Offer, OfferItemRow } from './offerUtils';
+import {
+  getOfferDiscountBreakdown,
+  type Offer,
+  type OfferItemRow,
+} from './offerUtils';
 
 interface WordClient {
   legal_name: string;
@@ -121,7 +125,7 @@ type DocAlignment =
   (typeof AlignmentType)[keyof typeof AlignmentType];
 
 type DocVerticalAlign =
-  (typeof VerticalAlign)[keyof typeof VerticalAlign];
+  (typeof VerticalAlign)['TOP' | 'CENTER' | 'BOTTOM'];
 
 interface BorderOption {
   style: (typeof BorderStyle)[keyof typeof BorderStyle];
@@ -379,6 +383,8 @@ export async function downloadOfferWord({
     logo = null;
   }
 
+  const discount = getOfferDiscountBreakdown(offer);
+
   const serviceRows =
     items.length > 0
       ? items
@@ -394,8 +400,8 @@ export async function downloadOfferWord({
             product_package: null,
             billing_period: null,
             cycle_complete: false,
-            line_total_usd: offer.subtotal_usd,
-            line_total_nio: offer.subtotal_nio,
+            line_total_usd: discount.grossUsd,
+            line_total_nio: discount.grossNio,
             sort_order: 0,
           } as WordItem,
         ];
@@ -524,33 +530,89 @@ export async function downloadOfferWord({
       })
   );
 
-  const summaryItems: Array<[string, string, string]> = [
-    ['Subtotal', usd(offer.subtotal_usd), nio(offer.subtotal_nio)],
-    [ivaLabel, usd(offer.iva_usd), nio(offer.iva_nio)],
-    ['TOTAL', usd(offer.total_usd), nio(offer.total_nio)],
-  ];
+  const summaryItems: Array<{
+    label: string;
+    note?: string;
+    usdValue: string;
+    nioValue: string;
+    isTotal?: boolean;
+  }> = discount.hasDiscount
+    ? [
+        {
+          label: 'Subtotal',
+          usdValue: usd(discount.grossUsd),
+          nioValue: nio(discount.grossNio),
+        },
+        {
+          label: 'Descuento',
+          note: ` (${discount.percentLabel})`,
+          usdValue: `-${usd(discount.discountUsd)}`,
+          nioValue: `-${nio(discount.discountNio)}`,
+        },
+        {
+          label: 'Subtotal con descuento',
+          usdValue: usd(offer.subtotal_usd),
+          nioValue: nio(offer.subtotal_nio),
+        },
+        {
+          label: ivaLabel,
+          usdValue: usd(offer.iva_usd),
+          nioValue: nio(offer.iva_nio),
+        },
+        {
+          label: 'TOTAL',
+          usdValue: usd(offer.total_usd),
+          nioValue: nio(offer.total_nio),
+          isTotal: true,
+        },
+      ]
+    : [
+        {
+          label: 'Subtotal',
+          usdValue: usd(offer.subtotal_usd),
+          nioValue: nio(offer.subtotal_nio),
+        },
+        {
+          label: ivaLabel,
+          usdValue: usd(offer.iva_usd),
+          nioValue: nio(offer.iva_nio),
+        },
+        {
+          label: 'TOTAL',
+          usdValue: usd(offer.total_usd),
+          nioValue: nio(offer.total_nio),
+          isTotal: true,
+        },
+      ];
 
-  const totalRows = summaryItems.map(([label, usdValue, nioValue], index) => {
-    const isTotal = index === 2;
+  const totalRows = summaryItems.map(({ label, note, usdValue, nioValue, isTotal = false }) => {
     const textColor = isTotal ? company.color : TEXT_COLOR;
     const labelSize = isTotal ? 20 : 19;
     const valueSize = isTotal ? 19 : 16;
+
+    const labelRuns = [
+      run(label, {
+        bold: isTotal,
+        color: textColor,
+        font: 'Courier New',
+        size: labelSize,
+      }),
+      ...(note
+        ? [
+            run(note, {
+              color: LABEL_COLOR,
+              font: 'Courier New',
+              size: 14,
+            }),
+          ]
+        : []),
+    ];
 
     return new TableRow({
       children: [
         makeCell(
           [
-            para(
-              [
-                run(label, {
-                  bold: isTotal,
-                  color: textColor,
-                  font: 'Courier New',
-                  size: labelSize,
-                }),
-              ],
-              { alignment: AlignmentType.RIGHT }
-            ),
+            para(labelRuns, { alignment: AlignmentType.RIGHT }),
           ],
           {
             width: colNo + colDesc,

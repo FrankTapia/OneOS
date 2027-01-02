@@ -18,9 +18,11 @@ import {
   OFFER_STATUS,
   STAGES,
   type ContactOption,
+  type DiscountType,
   type FormState,
   type Offer,
   type OfferClient,
+  type OfferDiscountBreakdown,
   type OfferStatus,
   type Stage,
 } from './offerUtils';
@@ -42,6 +44,7 @@ interface OfferFormModalProps {
   norms: NormItem[];
   previewRate: number;
   previewIvaRate: number;
+  previewDiscount: OfferDiscountBreakdown;
   previewSubtotalNio: number;
   previewIvaNio: number;
   previewTotalNio: number;
@@ -100,6 +103,7 @@ export default function OfferFormModal({
   norms,
   previewRate,
   previewIvaRate,
+  previewDiscount,
   previewSubtotalNio,
   previewIvaNio,
   previewTotalNio,
@@ -177,7 +181,13 @@ export default function OfferFormModal({
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-2">
+        <div
+          className={`grid gap-2 ${
+            form.company === 'QC' || form.llc_code.trim() !== ''
+              ? 'grid-cols-1 sm:grid-cols-3'
+              : 'grid-cols-2'
+          }`}
+        >
           <label className="text-xs text-slate-500">
             Fecha *
             <DateInput
@@ -198,6 +208,27 @@ export default function OfferFormModal({
               className={`mt-0.5 ${INPUT_CLS} font-mono text-slate-800`}
             />
           </label>
+
+          {(form.company === 'QC' || form.llc_code.trim() !== '') && (
+            <label className="text-xs text-slate-500">
+              Código LL-C (opcional)
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={7}
+                pattern="\d{7}"
+                placeholder="Ej. 5050331"
+                value={form.llc_code}
+                onChange={(event) =>
+                  onSetField(
+                    'llc_code',
+                    event.target.value.replace(/\D/g, '').slice(0, 7)
+                  )
+                }
+                className={`mt-0.5 ${INPUT_CLS} font-mono text-slate-800`}
+              />
+            </label>
+          )}
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -464,6 +495,7 @@ export default function OfferFormModal({
             catalogOptions={catalogOptions}
             norms={norms}
             rate={previewRate}
+            company={form.company}
             inputClassName={INPUT_CLS}
             compactLayout
             onChange={(items) => onSetField('items', items)}
@@ -476,6 +508,103 @@ export default function OfferFormModal({
         </div>
 
         <div className="space-y-3">
+          {!form.discount_enabled ? (
+            <div>
+              <button
+                type="button"
+                onClick={() =>
+                  onSetField('discount_enabled', true)
+                }
+                className="text-xs font-medium text-mcqc-petrol hover:text-mcqc-dark hover:underline"
+              >
+                + Agregar descuento
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-mcqc-dark">
+                  Descuento sobre subtotal
+                </p>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSetField('discount_enabled', false);
+                    onSetField('discount_value', '');
+                  }}
+                  className="text-xs font-medium text-rose-600 hover:underline"
+                >
+                  Quitar descuento
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-[11px] text-slate-500">
+                    Tipo
+                  </label>
+                  <select
+                    value={form.discount_type}
+                    onChange={(e) =>
+                      onSetField(
+                        'discount_type',
+                        e.target.value as DiscountType
+                      )
+                    }
+                    className={`${INPUT_CLS} bg-white`}
+                  >
+                    <option value="percent">Porcentaje (%)</option>
+                    <option value="usd">Monto fijo (US$)</option>
+                    <option value="nio">Monto fijo (C$)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[11px] text-slate-500">
+                    {form.discount_type === 'percent'
+                      ? 'Porcentaje'
+                      : form.discount_type === 'usd'
+                        ? 'Monto en US$'
+                        : 'Monto en C$'}
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    max={form.discount_type === 'percent' ? 100 : undefined}
+                    placeholder={
+                      form.discount_type === 'percent'
+                        ? 'Ej. 10'
+                        : 'Ej. 50.00'
+                    }
+                    value={form.discount_value}
+                    onChange={(e) =>
+                      onSetField('discount_value', e.target.value)
+                    }
+                    className={`${INPUT_CLS} bg-white font-mono`}
+                  />
+                </div>
+              </div>
+
+              {previewDiscount.hasDiscount && (
+                <p className="text-[11px] text-slate-500">
+                  Equivale a{' '}
+                  <span className="font-mono font-medium text-slate-700">
+                    -{usd(previewDiscount.discountUsd)}
+                  </span>{' '}
+                  /{' '}
+                  <span className="font-mono font-medium text-slate-700">
+                    -{nio(previewDiscount.discountNio)}
+                  </span>{' '}
+                  <span className="text-slate-400">
+                    ({previewDiscount.percentLabel})
+                  </span>
+                </p>
+              )}
+            </div>
+          )}
+
           <div className="space-y-1.5">
             <label className="flex items-center gap-2 text-sm text-slate-700">
               <input
@@ -512,38 +641,97 @@ export default function OfferFormModal({
             </div>
           )}
 
-          <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-sm tabular-nums">
-            <div className="grid grid-cols-3 gap-2">
-              <div>
-                <p className="font-sans text-[11px] text-slate-400">
-                  Subtotal
-                </p>
-                <p className="font-medium">{nio(previewSubtotalNio)}</p>
+          {previewDiscount.hasDiscount ? (
+            <div className="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm tabular-nums">
+              <div className="grid grid-cols-[1fr_auto_auto] items-center gap-x-4 text-xs text-slate-500">
+                <span>Subtotal</span>
+                <span className="text-right font-mono">
+                  {usd(previewDiscount.grossUsd)}
+                </span>
+                <span className="text-right font-mono">
+                  {nio(previewDiscount.grossNio)}
+                </span>
               </div>
 
-              <div>
-                <p className="font-sans text-[11px] text-slate-400">
-                  IVA {fmtPercent(previewIvaRate)} %
-                </p>
-                <p className="font-medium">{nio(previewIvaNio)}</p>
+              <div className="grid grid-cols-[1fr_auto_auto] items-center gap-x-4 text-xs text-rose-700">
+                <span>
+                  Descuento{' '}
+                  <span className="text-[11px] text-slate-400">
+                    ({previewDiscount.percentLabel})
+                  </span>
+                </span>
+                <span className="text-right font-mono">
+                  -{usd(previewDiscount.discountUsd)}
+                </span>
+                <span className="text-right font-mono">
+                  -{nio(previewDiscount.discountNio)}
+                </span>
               </div>
 
-              <div>
-                <p className="font-sans text-[11px] text-slate-400">Total</p>
-                <p className="font-bold text-mcqc-dark">
+              <div className="grid grid-cols-[1fr_auto_auto] items-center gap-x-4 border-t border-slate-200 pt-1.5 text-xs font-medium text-slate-700">
+                <span>Subtotal con descuento</span>
+                <span className="text-right font-mono">
+                  {usd(previewUsd)}
+                </span>
+                <span className="text-right font-mono">
+                  {nio(previewSubtotalNio)}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-[1fr_auto_auto] items-center gap-x-4 text-xs text-slate-500">
+                <span>IVA {fmtPercent(previewIvaRate)} %</span>
+                <span className="text-right font-mono">
+                  {usd(previewIvaUsd)}
+                </span>
+                <span className="text-right font-mono">
+                  {nio(previewIvaNio)}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-[1fr_auto_auto] items-center gap-x-4 border-t border-slate-300 pt-1.5 font-bold text-mcqc-dark">
+                <span>Total</span>
+                <span className="text-right font-mono text-xs text-slate-600">
+                  {usd(previewTotalUsd)}
+                </span>
+                <span className="text-right font-mono">
                   {nio(previewTotalNio)}
+                </span>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-sm tabular-nums">
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <p className="font-sans text-[11px] text-slate-400">
+                    Subtotal
+                  </p>
+                  <p className="font-medium">{nio(previewSubtotalNio)}</p>
+                </div>
+
+                <div>
+                  <p className="font-sans text-[11px] text-slate-400">
+                    IVA {fmtPercent(previewIvaRate)} %
+                  </p>
+                  <p className="font-medium">{nio(previewIvaNio)}</p>
+                </div>
+
+                <div>
+                  <p className="font-sans text-[11px] text-slate-400">Total</p>
+                  <p className="font-bold text-mcqc-dark">
+                    {nio(previewTotalNio)}
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 border-t border-slate-200 pt-2 text-xs text-slate-500">
+                <p>{usd(previewUsd)}</p>
+                <p>{usd(previewIvaUsd)}</p>
+                <p className="font-semibold text-slate-600">
+                  {usd(previewTotalUsd)}
                 </p>
               </div>
             </div>
-
-            <div className="grid grid-cols-3 gap-2 border-t border-slate-200 pt-2 text-xs text-slate-500">
-              <p>{usd(previewUsd)}</p>
-              <p>{usd(previewIvaUsd)}</p>
-              <p className="font-semibold text-slate-600">
-                {usd(previewTotalUsd)}
-              </p>
-            </div>
-          </div>
+          )}
         </div>
 
         <input

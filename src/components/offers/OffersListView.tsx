@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { fmtDate, nio, usd } from '../../lib/format';
 import {
+  getOfferDiscountBreakdown,
   isOlderThanOneMonth,
   OFFER_STATUS,
   STAGE_TEXT,
@@ -91,12 +92,29 @@ export default function OffersListView({
                   <p className="text-[10px] font-medium leading-tight text-slate-400">
                     {offer.company}
 
+                    {offer.llc_code && (
+                      <span className="font-mono text-sky-700">
+                        {' '}
+                        · LL-C {offer.llc_code}
+                      </span>
+                    )}
+
                     {offer.iva_rate === 0 && (
                       <span className="text-amber-700">
                         {' '}
                         · Exonerada
                       </span>
                     )}
+
+                    {(() => {
+                      const d = getOfferDiscountBreakdown(offer);
+                      return d.hasDiscount ? (
+                        <span className="text-rose-600">
+                          {' '}
+                          · Desc. {d.percentLabel}
+                        </span>
+                      ) : null;
+                    })()}
                   </p>
                 </div>
 
@@ -256,6 +274,12 @@ export default function OffersListView({
                     <span className="text-[11px] text-slate-400">
                       {offer.company}
                     </span>
+
+                    {offer.llc_code && (
+                      <span className="font-mono text-[11px] font-medium text-sky-700">
+                        LL-C {offer.llc_code}
+                      </span>
+                    )}
 
                     <span
                       className={`font-mono text-xs tabular-nums ${

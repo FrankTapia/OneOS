@@ -223,7 +223,8 @@ export default function OffersKanbanView({
                           {offer.offer_code}
 
                           <span className="ml-2 text-xs font-normal text-slate-500">
-                            {offer.company} ·{' '}
+                            {offer.company}
+                            {offer.llc_code ? ` · LL-C ${offer.llc_code}` : ''} ·{' '}
                             {fmtDate(offer.prepared_date)}
                           </span>
                         </p>
@@ -295,6 +296,12 @@ export default function OffersKanbanView({
                             {fmtDate(offer.prepared_date)}
                           </span>
                         </p>
+
+                        {offer.llc_code && (
+                          <p className="font-mono text-[11px] font-medium text-sky-700">
+                            LL-C {offer.llc_code}
+                          </p>
+                        )}
 
                         <p className="truncate text-sm font-medium text-slate-700">
                           {clientName.get(offer.client_id) ||

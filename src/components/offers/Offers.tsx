@@ -26,6 +26,7 @@ import OffersListView from './OffersListView';
 import OfferStatusModals from './OfferStatusModals';
 import {
   compareOfferCodeDesc,
+  computeOfferDiscount,
   emptyForm,
   emptyOfferItem,
   nextOfferCode,
@@ -36,6 +37,7 @@ import {
   validateOfferFlow,
   yearOf,
   type ContactOption,
+  type DiscountType,
   type FormState,
   type Offer,
   type OfferItemRow,
@@ -382,6 +384,22 @@ export default function Offers({
           subtotal_nio: Number(o.subtotal_nio ?? 0),
           exchange_rate: Number(o.exchange_rate ?? 0),
           subtotal_usd: Number(o.subtotal_usd ?? 0),
+          discount_type:
+            o.discount_type === 'percent' ||
+            o.discount_type === 'usd' ||
+            o.discount_type === 'nio'
+              ? (o.discount_type as DiscountType)
+              : null,
+          discount_value:
+            o.discount_value != null ? Number(o.discount_value) : null,
+          discount_amount_usd:
+            o.discount_amount_usd != null
+              ? Number(o.discount_amount_usd)
+              : 0,
+          discount_amount_nio:
+            o.discount_amount_nio != null
+              ? Number(o.discount_amount_nio)
+              : 0,
           iva_rate: Number(o.iva_rate ?? 0.15),
           iva_nio_override:
             o.iva_nio_override != null ? Number(o.iva_nio_override) : null,
@@ -547,7 +565,19 @@ export default function Offers({
             company: offer.company,
             status: offer.status,
             offer_code: offer.offer_code,
+            llc_code: offer.llc_code || '',
             prepared_date: offer.prepared_date,
+            discount_enabled:
+              Number(offer.discount_amount_usd || 0) > 0 ||
+              Number(offer.discount_amount_nio || 0) > 0 ||
+              Number(offer.discount_value || 0) > 0,
+            discount_type: offer.discount_type || 'percent',
+            discount_value:
+              offer.discount_value != null && Number(offer.discount_value) > 0
+                ? String(offer.discount_value)
+                : Number(offer.discount_amount_usd || 0) > 0
+                  ? String(offer.discount_amount_usd)
+                  : '',
             iva_exempt: offer.iva_rate === 0,
             iva_override:
               offer.iva_nio_override != null
@@ -641,10 +671,9 @@ export default function Offers({
         (mainNorm === 'implementacion' && subNorm === 'sistema de gestion') ||
         (mainNorm === 'formacion' &&
           (subNorm === 'auditores internos' || subNorm === 'interpretacion'));
-      const requiresNorms =
-        requiresCertifiableNorms ||
-        mainNorm === 'formacion' ||
-        Boolean(chosenService.requires_norms ?? chosenService.requires_norm);
+      const requiresNorms = Boolean(
+        chosenService.requires_norms ?? chosenService.requires_norm
+      );
 
       if (requiresNorms && item.norms.length === 0) {
         return setFormError(
@@ -726,6 +755,25 @@ export default function Offers({
       );
     }
 
+    const llcCode = form.llc_code.trim();
+    if (llcCode) {
+      if (!/^\d{7}$/.test(llcCode)) {
+        return setFormError(
+          'El código LL-C debe tener exactamente 7 dígitos numéricos (ej. 5050331).'
+        );
+      }
+      const dupLlc = offers.find(
+        (o) => (o.llc_code || '').trim() === llcCode && o.id !== editing?.id
+      );
+      if (dupLlc) {
+        return setFormError(
+          `El código LL-C ${llcCode} ya está registrado en ${dupLlc.offer_code} (${
+            clientName.get(dupLlc.client_id) || 'otro cliente'
+          }).`
+        );
+      }
+    }
+
     const ivaRate = form.iva_exempt
       ? 0
       : editing && editing.iva_rate > 0
@@ -746,17 +794,47 @@ export default function Offers({
       ivaNioOverride = Math.round(value * 100) / 100;
     }
 
-    const subtotalUsd =
+    const grossSubtotalUsd =
       Math.round(
         preparedItems.reduce((total, item) => total + item.line_total_usd, 0) *
           100
       ) / 100;
+    const grossSubtotalNio = usdToNioRound(grossSubtotalUsd, rate);
+
+    if (form.discount_enabled && form.discount_value.trim() !== '') {
+      const parsedDiscount = Number(form.discount_value);
+      if (!Number.isFinite(parsedDiscount) || parsedDiscount < 0) {
+        return setFormError('El descuento debe ser un número mayor o igual a 0.');
+      }
+      if (form.discount_type === 'percent' && parsedDiscount > 100) {
+        return setFormError('El descuento en porcentaje no puede superar el 100 %.');
+      }
+      if (form.discount_type === 'usd' && parsedDiscount > grossSubtotalUsd) {
+        return setFormError(
+          'El descuento en dólares no puede superar el subtotal de las líneas.'
+        );
+      }
+      if (form.discount_type === 'nio' && parsedDiscount > grossSubtotalNio) {
+        return setFormError(
+          'El descuento en córdobas no puede superar el subtotal de las líneas.'
+        );
+      }
+    }
+
+    const discountBreakdown = computeOfferDiscount(
+      grossSubtotalUsd,
+      rate,
+      form.discount_type,
+      form.discount_enabled ? form.discount_value : ''
+    );
+
+    const subtotalUsd = discountBreakdown.netUsd;
 
     const aggregatedNorms = Array.from(
       new Set(preparedItems.flatMap((item) => item.norms))
     );
 
-    const payload = {
+    const payload: Record<string, any> = {
       client_id: form.client_id,
       contact_id: form.contact_id,
       service_id: preparedItems[0]?.service_id || null,
@@ -764,8 +842,19 @@ export default function Offers({
       company: form.company,
       status: form.status,
       offer_code: code,
+      llc_code: llcCode || null,
       prepared_date: form.prepared_date,
       subtotal_usd: subtotalUsd,
+      discount_type: discountBreakdown.hasDiscount ? form.discount_type : null,
+      discount_value: discountBreakdown.hasDiscount
+        ? Math.round(Number(form.discount_value) * 10000) / 10000
+        : null,
+      discount_amount_usd: discountBreakdown.hasDiscount
+        ? discountBreakdown.discountUsd
+        : 0,
+      discount_amount_nio: discountBreakdown.hasDiscount
+        ? discountBreakdown.discountNio
+        : 0,
       exchange_rate: rate,
       iva_rate: ivaRate,
       iva_nio_override: ivaNioOverride,
@@ -776,19 +865,77 @@ export default function Offers({
       observations: form.observations.trim() || null,
     };
 
+    const isMissingLlcColumn = (err: any) => {
+      const msg = String(err?.message || '').toLowerCase();
+      return msg.includes('llc_code') && (msg.includes('column') || msg.includes('schema cache'));
+    };
+
+    const isMissingDiscountColumn = (err: any) => {
+      const msg = String(err?.message || '').toLowerCase();
+      return (
+        (msg.includes('discount_type') ||
+          msg.includes('discount_value') ||
+          msg.includes('discount_amount_usd') ||
+          msg.includes('discount_amount_nio')) &&
+        (msg.includes('column') || msg.includes('schema cache'))
+      );
+    };
+
     setSaving(true);
 
+    let missingLlcNotice = false;
+    let missingDiscountNotice = false;
+
+    const stripDiscount = (obj: Record<string, any>) => {
+      const copy = { ...obj };
+      delete copy.discount_type;
+      delete copy.discount_value;
+      delete copy.discount_amount_usd;
+      delete copy.discount_amount_nio;
+      return copy;
+    };
+
     if (editing) {
-      const { error } = await supabase
+      let currentPayload = { ...payload };
+      let { error } = await supabase
         .from('offers')
-        .update(payload)
+        .update(currentPayload)
         .eq('id', editing.id);
+
+      for (let attempt = 0; attempt < 2 && error; attempt++) {
+        if (isMissingLlcColumn(error) && 'llc_code' in currentPayload) {
+          const hadLlc = Boolean(currentPayload.llc_code);
+          delete currentPayload.llc_code;
+          const retry = await supabase
+            .from('offers')
+            .update(currentPayload)
+            .eq('id', editing.id);
+          error = retry.error;
+          if (hadLlc) missingLlcNotice = true;
+          continue;
+        }
+        if (isMissingDiscountColumn(error) && 'discount_type' in currentPayload) {
+          const hadDiscount = discountBreakdown.hasDiscount;
+          currentPayload = stripDiscount(currentPayload);
+          const retry = await supabase
+            .from('offers')
+            .update(currentPayload)
+            .eq('id', editing.id);
+          error = retry.error;
+          if (hadDiscount) missingDiscountNotice = true;
+          continue;
+        }
+        break;
+      }
 
       if (error) {
         setSaving(false);
+        const errText = `${error.message || ''} ${error.details || ''}`.toLowerCase();
         return setFormError(
           error.code === '23505'
-            ? 'Ese código de oferta ya existe.'
+            ? errText.includes('llc_code')
+              ? 'Ese código LL-C ya está registrado en otra oferta.'
+              : 'Ese código de oferta ya existe.'
             : error.message
         );
       }
@@ -818,17 +965,51 @@ export default function Offers({
         return setFormError(insertItemsError.message);
       }
     } else {
-      const { data: createdOffer, error } = await supabase
+      let currentPayload = { ...payload };
+      let { data: createdOffer, error } = await supabase
         .from('offers')
-        .insert(payload)
+        .insert(currentPayload)
         .select('id')
         .single();
 
+      for (let attempt = 0; attempt < 2 && error; attempt++) {
+        if (isMissingLlcColumn(error) && 'llc_code' in currentPayload) {
+          const hadLlc = Boolean(currentPayload.llc_code);
+          delete currentPayload.llc_code;
+          const retry = await supabase
+            .from('offers')
+            .insert(currentPayload)
+            .select('id')
+            .single();
+          createdOffer = retry.data;
+          error = retry.error;
+          if (hadLlc) missingLlcNotice = true;
+          continue;
+        }
+        if (isMissingDiscountColumn(error) && 'discount_type' in currentPayload) {
+          const hadDiscount = discountBreakdown.hasDiscount;
+          currentPayload = stripDiscount(currentPayload);
+          const retry = await supabase
+            .from('offers')
+            .insert(currentPayload)
+            .select('id')
+            .single();
+          createdOffer = retry.data;
+          error = retry.error;
+          if (hadDiscount) missingDiscountNotice = true;
+          continue;
+        }
+        break;
+      }
+
       if (error || !createdOffer) {
         setSaving(false);
+        const errText = `${error?.message || ''} ${error?.details || ''}`.toLowerCase();
         return setFormError(
           error?.code === '23505'
-            ? 'Ese código de oferta ya existe.'
+            ? errText.includes('llc_code')
+              ? 'Ese código LL-C ya está registrado en otra oferta.'
+              : 'Ese código de oferta ya existe.'
             : error?.message || 'No se pudo guardar la oferta.'
         );
       }
@@ -849,6 +1030,20 @@ export default function Offers({
       }
 
       setSaving(false);
+    }
+
+    if (missingLlcNotice && missingDiscountNotice) {
+      setPageError(
+        'La oferta se guardó, pero falta crear las columnas de código LL-C y descuento en Supabase.'
+      );
+    } else if (missingLlcNotice) {
+      setPageError(
+        'La oferta se guardó, pero falta crear la columna llc_code en Supabase para almacenar el código LL-C.'
+      );
+    } else if (missingDiscountNotice) {
+      setPageError(
+        'La oferta se guardó con el monto neto, pero falta ejecutar la migración SQL de descuento en Supabase para imprimir el desglose.'
+      );
     }
 
     setModal(false);
@@ -1187,6 +1382,7 @@ export default function Offers({
       if (!q) return true;
       return (
         o.offer_code.toLowerCase().includes(q) ||
+        (o.llc_code || '').toLowerCase().includes(q) ||
         (o.contact_id ? contactName.get(o.contact_id) || '' : '')
           .toLowerCase()
           .includes(q) ||
@@ -1245,7 +1441,14 @@ export default function Offers({
 
     return total + lineUsd;
   }, 0);
-  const previewUsd = Math.round(rawPreviewUsd * 100) / 100;
+  const previewGrossUsd = Math.round(rawPreviewUsd * 100) / 100;
+  const previewDiscount = computeOfferDiscount(
+    previewGrossUsd,
+    previewRate,
+    form.discount_type,
+    form.discount_enabled ? form.discount_value : ''
+  );
+  const previewUsd = previewDiscount.netUsd;
 
   const typedIvaOverride = Number(form.iva_override);
 
@@ -1257,7 +1460,7 @@ export default function Offers({
       ? Math.round(typedIvaOverride * 100) / 100
       : null;
 
-  const previewSubtotalNio = usdToNioRound(previewUsd, previewRate);
+  const previewSubtotalNio = previewDiscount.netNio;
 
   const previewIvaRate = form.iva_exempt
     ? 0
@@ -1414,7 +1617,7 @@ export default function Offers({
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Buscar por código, cliente, servicio o descripción..."
+            placeholder="Buscar por código, LL-C, cliente, servicio o descripción..."
             className="w-full pl-10 pr-4 py-2.5 text-sm rounded-xl focus:outline-none"
           />
         </div>
@@ -1546,6 +1749,7 @@ export default function Offers({
         norms={norms}
         previewRate={previewRate}
         previewIvaRate={previewIvaRate}
+        previewDiscount={previewDiscount}
         previewSubtotalNio={previewSubtotalNio}
         previewIvaNio={previewIvaNio}
         previewTotalNio={previewTotalNio}

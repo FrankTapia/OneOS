@@ -1,5 +1,5 @@
 import type { KeyboardEvent } from 'react';
-import { todayISO } from '../../lib/format';
+import { nioToUsd, todayISO, usdToNioRound } from '../../lib/format';
 import type { AppSettings, OfferOwner } from '../../lib/settings';
 import type {
   Company,
@@ -12,6 +12,7 @@ import type { OfferItemDraft } from '../OfferItemsEditor';
 
 export type OfferStatus = 'pendiente' | 'en_revision' | 'enviada' | 'anulada';
 export type Stage = 'seguimiento' | 'negociacion' | 'aprobado' | 'perdido';
+export type DiscountType = 'percent' | 'usd' | 'nio';
 
 export interface OfferClient {
   id: string;
@@ -39,10 +40,15 @@ export interface Offer {
   company: Company;
   status: OfferStatus;
   offer_code: string;
+  llc_code?: string | null;
   prepared_date: string;
   exchange_rate: number;
   subtotal_usd: number;
   subtotal_nio: number;
+  discount_type?: DiscountType | null;
+  discount_value?: number | null;
+  discount_amount_usd?: number | null;
+  discount_amount_nio?: number | null;
   iva_rate: number;
   iva_nio_override: number | null;
   iva_nio: number;
@@ -54,6 +60,156 @@ export interface Offer {
   owner: string;
   drive_url: string | null;
   observations: string | null;
+}
+
+export interface OfferDiscountBreakdown {
+  hasDiscount: boolean;
+  grossUsd: number;
+  grossNio: number;
+  discountUsd: number;
+  discountNio: number;
+  discountPercent: number;
+  percentLabel: string;
+  netUsd: number;
+  netNio: number;
+}
+
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+export function fmtDiscountPercent(value: number): string {
+  const safe = Math.max(0, Math.min(100, Number(value) || 0));
+  return `${Number(safe.toFixed(2))}%`;
+}
+
+export function computeOfferDiscount(
+  grossUsdInput: number,
+  rate: number,
+  discountType: DiscountType,
+  rawDiscountValue: string | number | null | undefined
+): OfferDiscountBreakdown {
+  const grossUsd = round2(Math.max(0, Number(grossUsdInput) || 0));
+  const grossNio = usdToNioRound(grossUsd, rate);
+  const parsed =
+    rawDiscountValue === null ||
+    rawDiscountValue === undefined ||
+    String(rawDiscountValue).trim() === ''
+      ? 0
+      : Number(rawDiscountValue);
+
+  if (!Number.isFinite(parsed) || parsed <= 0 || grossUsd <= 0) {
+    return {
+      hasDiscount: false,
+      grossUsd,
+      grossNio,
+      discountUsd: 0,
+      discountNio: 0,
+      discountPercent: 0,
+      percentLabel: '0%',
+      netUsd: grossUsd,
+      netNio: grossNio,
+    };
+  }
+
+  let discountUsd = 0;
+  let discountPercent = 0;
+
+  if (discountType === 'percent') {
+    const clampedPct = Math.min(100, Math.max(0, parsed));
+    discountUsd = Math.min(grossUsd, round2((grossUsd * clampedPct) / 100));
+    discountPercent = round2(clampedPct);
+  } else if (discountType === 'usd') {
+    discountUsd = Math.min(grossUsd, round2(parsed));
+    discountPercent = round2((discountUsd / grossUsd) * 100);
+  } else {
+    const clampedNio = Math.min(grossNio, round2(parsed));
+    discountUsd = Math.min(grossUsd, nioToUsd(clampedNio, rate));
+    discountPercent =
+      grossNio > 0 ? round2((clampedNio / grossNio) * 100) : 0;
+  }
+
+  if (discountUsd <= 0) {
+    return {
+      hasDiscount: false,
+      grossUsd,
+      grossNio,
+      discountUsd: 0,
+      discountNio: 0,
+      discountPercent: 0,
+      percentLabel: '0%',
+      netUsd: grossUsd,
+      netNio: grossNio,
+    };
+  }
+
+  const netUsd = Math.max(0, round2(grossUsd - discountUsd));
+  const netNio = usdToNioRound(netUsd, rate);
+  // Mantiene consistencia exacta en pantalla/PDF/Word: Subtotal - Descuento = Subtotal con descuento
+  const discountNio = Math.max(0, round2(grossNio - netNio));
+
+  return {
+    hasDiscount: true,
+    grossUsd,
+    grossNio,
+    discountUsd,
+    discountNio,
+    discountPercent,
+    percentLabel: fmtDiscountPercent(discountPercent),
+    netUsd,
+    netNio,
+  };
+}
+
+export function getOfferDiscountBreakdown(offer: Offer): OfferDiscountBreakdown {
+  const netUsd = round2(Math.max(0, Number(offer.subtotal_usd || 0)));
+  const netNio = round2(Math.max(0, Number(offer.subtotal_nio || 0)));
+  const discountUsd = round2(Math.max(0, Number(offer.discount_amount_usd || 0)));
+  const storedDiscountNio = round2(
+    Math.max(0, Number(offer.discount_amount_nio || 0))
+  );
+
+  if (discountUsd <= 0 && storedDiscountNio <= 0) {
+    return {
+      hasDiscount: false,
+      grossUsd: netUsd,
+      grossNio: netNio,
+      discountUsd: 0,
+      discountNio: 0,
+      discountPercent: 0,
+      percentLabel: '0%',
+      netUsd,
+      netNio,
+    };
+  }
+
+  const grossUsd = round2(netUsd + discountUsd);
+  const discountNio =
+    storedDiscountNio > 0
+      ? storedDiscountNio
+      : usdToNioRound(discountUsd, Number(offer.exchange_rate || 0));
+  const grossNio = round2(netNio + discountNio);
+
+  const discountPercent =
+    offer.discount_type === 'percent' &&
+    offer.discount_value != null &&
+    Number(offer.discount_value) > 0
+      ? round2(Number(offer.discount_value))
+      : grossUsd > 0
+        ? round2((discountUsd / grossUsd) * 100)
+        : 0;
+
+  return {
+    hasDiscount: true,
+    grossUsd,
+    grossNio,
+    discountUsd,
+    discountNio,
+    discountPercent,
+    percentLabel: fmtDiscountPercent(discountPercent),
+    netUsd,
+    netNio,
+  };
 }
 
 export const OFFER_STATUS: Record<OfferStatus, string> = {
@@ -178,7 +334,11 @@ export interface FormState {
   company: Company;
   status: OfferStatus;
   offer_code: string;
+  llc_code: string;
   prepared_date: string;
+  discount_enabled: boolean;
+  discount_type: DiscountType;
+  discount_value: string;
   iva_exempt: boolean;
   iva_override: string;
   stage: Stage;
@@ -202,7 +362,11 @@ export const emptyForm = (): FormState => ({
   company: 'MC',
   status: 'pendiente',
   offer_code: '',
+  llc_code: '',
   prepared_date: todayISO(),
+  discount_enabled: false,
+  discount_type: 'percent',
+  discount_value: '',
   iva_exempt: false,
   iva_override: '',
   stage: 'seguimiento',

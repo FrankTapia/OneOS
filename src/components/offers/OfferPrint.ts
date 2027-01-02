@@ -6,7 +6,11 @@ import {
 } from '../../lib/format';
 import logoMc from '../../assets/logos/logo-mc.png';
 import logoQc from '../../assets/logos/logo-qc.png';
-import type { Offer, OfferItemRow } from './offerUtils';
+import {
+  getOfferDiscountBreakdown,
+  type Offer,
+  type OfferItemRow,
+} from './offerUtils';
 
 interface PrintClient {
   legal_name: string;
@@ -179,6 +183,7 @@ function renderServiceRows(
   offer: Offer,
   items: PrintableOfferItem[]
 ): string {
+  const discount = getOfferDiscountBreakdown(offer);
   if (items.length === 0) {
     return `
       <tr>
@@ -186,8 +191,8 @@ function renderServiceRows(
         <td class="description-cell">
           ${escapeHtml(offer.description || 'Servicio profesional')}
         </td>
-        <td class="money-cell">${usd(offer.subtotal_usd)}</td>
-        <td class="money-cell money-nio">${nio(offer.subtotal_nio)}</td>
+        <td class="money-cell">${usd(discount.grossUsd)}</td>
+        <td class="money-cell money-nio">${nio(discount.grossNio)}</td>
       </tr>
     `;
   }
@@ -216,6 +221,46 @@ function renderFinancialRows(
   offer: Offer,
   ivaLabel: string
 ): string {
+  const discount = getOfferDiscountBreakdown(offer);
+
+  if (discount.hasDiscount) {
+    return `
+      <tr class="summary-row">
+        <td class="summary-label" colspan="2">Subtotal</td>
+        <td class="money-cell">${usd(discount.grossUsd)}</td>
+        <td class="money-cell money-nio">${nio(discount.grossNio)}</td>
+      </tr>
+
+      <tr class="summary-row">
+        <td class="summary-label" colspan="2">
+          Descuento <span class="discount-pct">(${escapeHtml(discount.percentLabel)})</span>
+        </td>
+        <td class="money-cell">-${usd(discount.discountUsd)}</td>
+        <td class="money-cell money-nio">-${nio(discount.discountNio)}</td>
+      </tr>
+
+      <tr class="summary-row">
+        <td class="summary-label" colspan="2">Subtotal con descuento</td>
+        <td class="money-cell">${usd(offer.subtotal_usd)}</td>
+        <td class="money-cell money-nio">${nio(offer.subtotal_nio)}</td>
+      </tr>
+
+      <tr class="summary-row">
+        <td class="summary-label" colspan="2">
+          ${escapeHtml(ivaLabel)}
+        </td>
+        <td class="money-cell">${usd(offer.iva_usd)}</td>
+        <td class="money-cell money-nio">${nio(offer.iva_nio)}</td>
+      </tr>
+
+      <tr class="summary-row grand-total">
+        <td class="summary-label" colspan="2">TOTAL</td>
+        <td class="money-cell">${usd(offer.total_usd)}</td>
+        <td class="money-cell money-nio">${nio(offer.total_nio)}</td>
+      </tr>
+    `;
+  }
+
   return `
     <tr class="summary-row">
       <td class="summary-label" colspan="2">Subtotal</td>
@@ -587,6 +632,11 @@ export async function printOfferPdf({
     .summary-label {
       font-family: 'Courier New', monospace;
       text-align: right;
+    }
+
+    .discount-pct {
+      color: #71808a;
+      font-size: 7pt;
     }
 
     .summary-row .money-cell {
