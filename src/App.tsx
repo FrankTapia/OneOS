@@ -250,19 +250,43 @@ export default function App() {
       return;
     }
 
+    const loginEmail = isSupabaseConfigured
+      ? email.trim()
+      : email.trim() || 'ftapia@multiconsultores.com';
+    const loginPassword = isSupabaseConfigured
+      ? password
+      : password || 'demo123';
+
     const { error } =
       await supabase.auth.signInWithPassword({
-        email:
-          email.trim() ||
-          'ftapia@multiconsultores.com',
-        password: password || 'demo123',
+        email: loginEmail,
+        password: loginPassword,
       });
 
     if (error) {
-      setAuthError(
-        'Correo o contraseña incorrectos: ' +
-          error.message
-      );
+      const rawMsg = error.message || '';
+      const lowerMsg = rawMsg.toLowerCase();
+      if (lowerMsg.includes('invalid login credentials')) {
+        setAuthError(
+          'Correo o contraseña incorrectos. Verifica que coincidan con tu usuario en Supabase.'
+        );
+      } else if (lowerMsg.includes('email not confirmed')) {
+        setAuthError(
+          'Tu correo aún no ha sido confirmado en Supabase.'
+        );
+      } else if (lowerMsg.includes('banned')) {
+        setAuthError(
+          'Este usuario está deshabilitado en Supabase.'
+        );
+      } else if (lowerMsg.includes('failed to fetch')) {
+        setAuthError(
+          'No se pudo conectar con Supabase. Revisa VITE_SUPABASE_URL y tu conexión a internet.'
+        );
+      } else {
+        setAuthError(
+          'No se pudo iniciar sesión: ' + rawMsg
+        );
+      }
     }
   }
 
@@ -365,6 +389,12 @@ export default function App() {
             onSubmit={handleLogin}
             className="space-y-4 p-6"
           >
+            {!isSupabaseConfigured && (
+              <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-relaxed text-amber-800">
+                Esta vista previa está en <strong>modo local de prueba</strong> (no está conectada a tu base de datos real). Para entrar con tu usuario y contraseña de Supabase, configura <code>VITE_SUPABASE_URL</code> y <code>VITE_SUPABASE_ANON_KEY</code> en los secretos del proyecto.
+              </div>
+            )}
+
             {authError && (
               <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">
                 {authError}
@@ -651,6 +681,7 @@ export default function App() {
             <Ideas
               isAdmin={isAdmin}
               userId={session.user.id}
+              userEmail={session.user.email || ''}
               openNewToken={ideaNewToken}
             />
           ) : activeModule === 'admin' && isAdmin ? (
