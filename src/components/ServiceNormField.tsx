@@ -38,7 +38,9 @@ export default function ServiceNormField({
   });
 
   const current = services.find((s) => s.id === serviceId);
-  const showNorms = Boolean(current?.requires_norm);
+  const showNorms = Boolean(
+    current?.requires_norms ?? current?.requires_norm
+  );
 
   // Normas activas, más las ya elegidas aunque ya no estén activas o no existan en el catálogo
   const options = [
