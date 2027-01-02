@@ -80,7 +80,7 @@ const MENU_SECTIONS: MenuSection[] = [
   {
     label: 'Administración',
     items: [
-      { id: 'ideas', label: 'Ideas y seguimiento', icon: Lightbulb },
+      { id: 'ideas', label: 'Roadmap de Producto', icon: Lightbulb },
       {
         id: 'admin',
         label: 'Administración',
