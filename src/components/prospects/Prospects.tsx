@@ -17,7 +17,6 @@ import {
   WA_RE,
 } from '../../lib/validators';
 import { DEPARTMENTS, type ServiceItem } from '../../lib/types';
-import { isAudit, isTraining } from '../OfferItemsEditor';
 import ProspectFormModal from './ProspectFormModal';
 import ProspectQualifyModal from './ProspectQualifyModal';
 import {
@@ -192,10 +191,9 @@ export default function Prospects({
         );
       } else {
         const main = normalizeText(serviceMain(current));
-        const canUseNorms =
-          main === 'auditoria' ||
-          main === 'formacion' ||
-          Boolean(current.requires_norms ?? current.requires_norm);
+        const canUseNorms = Boolean(
+          current.requires_norms ?? current.requires_norm
+        );
 
         if (canUseNorms) {
           const available =
@@ -311,11 +309,16 @@ export default function Prospects({
     }
 
     if (tag.type === 'norm') {
+      const currentSvc = selectedService();
+      const allowsMultiple = Boolean(currentSvc?.allows_multiple_norms);
+      const nextNorms = allowsMultiple
+        ? catalog.norms.includes(tag.value)
+          ? catalog.norms
+          : [...catalog.norms, tag.value]
+        : [tag.value];
       setCatalog({
         ...current,
-        norms: catalog.norms.includes(tag.value)
-          ? catalog.norms
-          : [...catalog.norms, tag.value],
+        norms: nextNorms,
       });
     }
 
@@ -605,10 +608,9 @@ export default function Prospects({
   const tags = getTags();
   const suggestions = getSuggestions();
   const currentService = selectedService();
-  const canSelectNorms =
-    isAudit(currentService) ||
-    isTraining(currentService) ||
-    Boolean(currentService?.requires_norms ?? currentService?.requires_norm);
+  const canSelectNorms = Boolean(
+    currentService?.requires_norms ?? currentService?.requires_norm
+  );
 
   return (
     <div className="space-y-4">
