@@ -4,12 +4,14 @@ import {
   type FocusEvent,
   type KeyboardEvent,
 } from 'react';
-import { Plus, Trash2, X } from 'lucide-react';
+import { CalendarPlus, Plus, Trash2, X } from 'lucide-react';
 import type {
+  Company,
   NormItem,
   ServiceCatalogOption,
   ServiceItem,
 } from '../lib/types';
+import { formatServiceLineDescription } from '../lib/format';
 import AmountInput, { type Currency } from './AmountInput';
 
 type CatalogTagType =
@@ -49,9 +51,76 @@ interface OfferItemsEditorProps {
   catalogOptions: ServiceCatalogOption[];
   norms: NormItem[];
   rate: number;
+  company?: Company;
   inputClassName: string;
   compactLayout?: boolean;
   onChange: (items: OfferItemDraft[]) => void;
+}
+
+type QcAuditStage =
+  | 'Certificación'
+  | 'Recertificación'
+  | 'Seguimiento 1'
+  | 'Seguimiento 2'
+  | 'Ciclo completo 3 años';
+
+const QC_AUDIT_STAGES: QcAuditStage[] = [
+  'Certificación',
+  'Recertificación',
+  'Seguimiento 1',
+  'Seguimiento 2',
+  'Ciclo completo 3 años',
+];
+
+function isQcCycleAudit(
+  service: ServiceItem | null,
+  _company?: Company
+): boolean {
+  if (!service) return false;
+  if (!isAudit(service)) return false;
+  const sub = normalizeText(serviceSubservice(service));
+  const name = normalizeText(service.name || '');
+  const hay = `${sub} ${name}`;
+  return (
+    hay.includes('certificacion') ||
+    hay.includes('recertificacion') ||
+    hay.includes('seguimiento')
+  );
+}
+
+function detectQcStage(
+  catalog: CatalogSelection,
+  service: ServiceItem | null
+): QcAuditStage {
+  const pkg = normalizeText(catalog.productPackage || '');
+  if (catalog.cycleComplete || pkg === 'ciclo completo 3 anos') {
+    return 'Ciclo completo 3 años';
+  }
+  if (pkg === 'seguimiento 1') return 'Seguimiento 1';
+  if (pkg === 'seguimiento 2') return 'Seguimiento 2';
+  if (pkg === 'recertificacion') return 'Recertificación';
+  if (pkg === 'certificacion') return 'Certificación';
+
+  const sub = normalizeText(service ? serviceSubservice(service) : catalog.subservice);
+  if (sub.includes('recertificacion')) return 'Recertificación';
+  if (sub.includes('seguimiento')) return 'Seguimiento 1';
+  return 'Certificación';
+}
+
+function extractStartYear(period: string | undefined): number {
+  const match = (period || '').match(/(\d{4})/);
+  if (match) {
+    const parsed = Number(match[1]);
+    if (parsed >= 2020 && parsed <= 2099) return parsed;
+  }
+  return new Date().getFullYear();
+}
+
+function formatQcPeriod(stage: QcAuditStage, year: number): string {
+  const safeYear = Math.min(2099, Math.max(2020, Math.trunc(year) || new Date().getFullYear()));
+  return stage === 'Ciclo completo 3 años'
+    ? `${safeYear}–${safeYear + 2}`
+    : String(safeYear);
 }
 
 function normalizeText(value: string): string {
@@ -90,6 +159,12 @@ function serviceMain(service: ServiceItem): string {
 
 function serviceSubservice(service: ServiceItem): string {
   return service.subservice || '';
+}
+
+function serviceRequiresNorms(service: ServiceItem | null): boolean {
+  return Boolean(
+    service && (service.requires_norms ?? service.requires_norm)
+  );
 }
 
 export function isAudit(service: ServiceItem | null): boolean {
@@ -160,6 +235,7 @@ export default function OfferItemsEditor({
   catalogOptions,
   norms,
   rate,
+  company,
   inputClassName,
   compactLayout = false,
   onChange,
@@ -244,6 +320,87 @@ export default function OfferItemsEditor({
       delete next[index];
       return next;
     });
+  }
+
+  function findFollowupService(fallback: ServiceItem): ServiceItem {
+    return (
+      activeServices.find((service) => {
+        if (!isAudit(service)) return false;
+        const sub = normalizeText(serviceSubservice(service));
+        const name = normalizeText(service.name || '');
+        return sub.includes('seguimiento') || name.includes('seguimiento');
+      }) || fallback
+    );
+  }
+
+  function applyQcStageYear(
+    index: number,
+    stage: QcAuditStage,
+    year: number
+  ) {
+    const item = items[index];
+    const current = item.catalog || emptyCatalog();
+    const isCycle3 = stage === 'Ciclo completo 3 años';
+    updateItem(index, {
+      catalog: {
+        ...current,
+        productPackage: stage,
+        billingPeriod: formatQcPeriod(stage, year),
+        cycleComplete: isCycle3,
+      },
+    });
+  }
+
+  function buildThreeYearCycle(index: number) {
+    const item = items[index];
+    const current = item.catalog || emptyCatalog();
+    const currentService = selectedService(item);
+    if (!currentService) return;
+
+    const baseStage = detectQcStage(current, currentService);
+    const startStage: QcAuditStage =
+      baseStage === 'Recertificación' ? 'Recertificación' : 'Certificación';
+    const baseYear = extractStartYear(current.billingPeriod);
+    const followupService = findFollowupService(currentService);
+
+    const firstLine: OfferItemDraft = {
+      ...item,
+      catalog: {
+        ...current,
+        productPackage: startStage,
+        billingPeriod: String(baseYear),
+        cycleComplete: false,
+      },
+    };
+
+    const makeFollowupLine = (
+      label: 'Seguimiento 1' | 'Seguimiento 2',
+      year: number
+    ): OfferItemDraft => ({
+      service_id: followupService.id,
+      norms: [...item.norms],
+      total: '',
+      currency: item.currency,
+      catalog: {
+        serviceId: followupService.id,
+        mainService: serviceMain(followupService),
+        subservice: serviceSubservice(followupService),
+        productPackage: label,
+        billingPeriod: String(year),
+        norms: [...item.norms],
+        cycleComplete: false,
+      },
+    });
+
+    const nextItems = [...items];
+    nextItems.splice(
+      index,
+      1,
+      firstLine,
+      makeFollowupLine('Seguimiento 1', baseYear + 1),
+      makeFollowupLine('Seguimiento 2', baseYear + 2)
+    );
+    onChange(nextItems);
   }
 
   function selectedService(
@@ -425,14 +582,7 @@ export default function OfferItemsEditor({
           }))
         );
       } else {
-        const canSelectNorms =
-          isAudit(currentService) ||
-          isTraining(currentService) ||
-          isManagementSystem(currentService) ||
-          Boolean(
-            currentService.requires_norms ??
-              currentService.requires_norm
-          );
+        const canSelectNorms = serviceRequiresNorms(currentService);
 
         if (canSelectNorms) {
           const availableNorms =
@@ -471,7 +621,10 @@ export default function OfferItemsEditor({
           );
         }
 
-        if (currentService.allows_cycle_complete) {
+        if (
+          currentService.allows_cycle_complete &&
+          !isQcCycleAudit(currentService, company)
+        ) {
           options.push({
             type: 'cycle',
             value: 'Ciclo completo',
@@ -516,27 +669,35 @@ export default function OfferItemsEditor({
       return 'Haz clic para ver la periodicidad';
     }
 
-    if (
-      currentService &&
-      (isAudit(currentService) ||
-        isTrainingNormSubservice(currentService))
-    ) {
-      return 'Haz clic para ver las normas certificables';
-    }
+    if (currentService && serviceRequiresNorms(currentService)) {
+      if (
+        isAudit(currentService) ||
+        isTrainingNormSubservice(currentService)
+      ) {
+        return 'Haz clic para ver las normas certificables';
+      }
 
-    if (currentService && isTrainingTopics(currentService)) {
-      return 'Haz clic para ver los temas disponibles';
-    }
+      if (isTrainingTopics(currentService)) {
+        return 'Haz clic para ver los temas disponibles';
+      }
 
-    if (currentService && isTraining(currentService)) {
-      return 'Haz clic para ver las normas y temas disponibles';
-    }
+      if (isTraining(currentService)) {
+        return 'Haz clic para ver las normas y temas disponibles';
+      }
 
-    if (
-      currentService &&
-      isManagementSystem(currentService)
-    ) {
       return 'Haz clic para ver las normas disponibles';
+    }
+
+    if (
+      currentService &&
+      currentService.allows_cycle_complete &&
+      !isQcCycleAudit(currentService, company)
+    ) {
+      return 'Buscar componente...';
+    }
+
+    if (currentService) {
+      return 'Servicio listo (no requiere normas)';
     }
 
     return 'Buscar componente...';
@@ -623,13 +784,23 @@ export default function OfferItemsEditor({
         matchingService?.id ||
         '';
 
+      const resolvedService =
+        activeServices.find((s) => s.id === resolvedServiceId) || null;
+      const isQcAudit = isQcCycleAudit(resolvedService, company);
+      const defaultStage = isQcAudit
+        ? detectQcStage(nextCatalogBase, resolvedService)
+        : '';
+      const defaultYear = isQcAudit ? String(new Date().getFullYear()) : '';
+
       updateItem(index, {
         service_id: resolvedServiceId,
         norms: [],
         catalog: {
           ...nextCatalogBase,
           serviceId: resolvedServiceId,
-          productPackage: redundantPackage,
+          productPackage: isQcAudit ? defaultStage : redundantPackage,
+          billingPeriod: isQcAudit ? defaultYear : '',
+          cycleComplete: false,
         },
       });
     }
@@ -668,9 +839,7 @@ export default function OfferItemsEditor({
     if (tag.type === 'norm') {
       const currentService = selectedService(item);
 
-      const allowsMultiple =
-        isAudit(currentService) ||
-        currentService?.allows_multiple_norms !== false;
+      const allowsMultiple = Boolean(currentService?.allows_multiple_norms);
 
       const nextNorms = allowsMultiple
         ? current.norms.includes(tag.value)
@@ -856,14 +1025,7 @@ export default function OfferItemsEditor({
         );
         const currentService = selectedService(item);
 
-        const canSelectNorms =
-          isAudit(currentService) ||
-          isTraining(currentService) ||
-          isManagementSystem(currentService) ||
-          Boolean(
-            currentService?.requires_norms ??
-              currentService?.requires_norm
-          );
+        const canSelectNorms = serviceRequiresNorms(currentService);
 
         const searchField = (
           <div
@@ -993,18 +1155,107 @@ export default function OfferItemsEditor({
               </p>
             )}
 
-            {catalog.billingPeriod && (
-              <p className="text-xs text-slate-600">
-                Periodicidad:{' '}
-                {catalog.billingPeriod}
-              </p>
-            )}
+            {isQcCycleAudit(currentService, company) && (() => {
+              const stage = detectQcStage(catalog, currentService);
+              const year = extractStartYear(catalog.billingPeriod);
+              const canBuildCycle =
+                stage === 'Certificación' || stage === 'Recertificación';
+              const previewText = formatServiceLineDescription({
+                serviceName: currentService?.name || '',
+                mainService: catalog.mainService || serviceMain(currentService!),
+                subservice: catalog.subservice || serviceSubservice(currentService!),
+                productPackage: catalog.productPackage || stage,
+                billingPeriod:
+                  catalog.billingPeriod || formatQcPeriod(stage, year),
+                norms: catalog.norms,
+                cycleComplete: stage === 'Ciclo completo 3 años',
+              });
 
-            {catalog.cycleComplete && (
-              <p className="text-xs text-slate-600">
-                Tipo: Ciclo completo
-              </p>
-            )}
+              return (
+                <div className="space-y-2.5 rounded-lg border border-sky-200/80 bg-white p-3">
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+                    <div className="min-w-0 flex-1">
+                      <label className="mb-1 block text-xs font-medium text-slate-700">
+                        Etapa del ciclo
+                      </label>
+                      <select
+                        value={stage}
+                        onChange={(event) =>
+                          applyQcStageYear(
+                            index,
+                            event.target.value as QcAuditStage,
+                            year
+                          )
+                        }
+                        className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-white px-2.5 text-sm"
+                      >
+                        {QC_AUDIT_STAGES.map((option) => (
+                          <option key={option} value={option}>
+                            {option === 'Ciclo completo 3 años'
+                              ? 'Ciclo completo 3 años (opcional)'
+                              : option}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="w-full sm:w-28">
+                      <label className="mb-1 block text-xs font-medium text-slate-700">
+                        {stage === 'Ciclo completo 3 años'
+                          ? 'Año inicio'
+                          : 'Año'}
+                      </label>
+                      <input
+                        type="number"
+                        min={2020}
+                        max={2099}
+                        value={year}
+                        onChange={(event) => {
+                          const parsed = Number(event.target.value);
+                          if (Number.isFinite(parsed)) {
+                            applyQcStageYear(index, stage, parsed);
+                          }
+                        }}
+                        className="min-h-[38px] w-full rounded-lg border border-slate-200 px-2.5 font-mono text-sm"
+                      />
+                    </div>
+
+                    {canBuildCycle && (
+                      <button
+                        type="button"
+                        onClick={() => buildThreeYearCycle(index)}
+                        className="inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 rounded-lg border border-mcqc-petrol/40 bg-mcqc-surface px-3 text-xs font-semibold text-mcqc-petrol hover:bg-mcqc-petrol hover:text-white"
+                      >
+                        <CalendarPlus className="h-3.5 w-3.5" />
+                        Armar ciclo 3 años
+                      </button>
+                    )}
+                  </div>
+
+                  <p className="text-xs text-slate-500">
+                    Vista en oferta:{' '}
+                    <span className="font-medium text-mcqc-dark">
+                      {previewText}
+                    </span>
+                  </p>
+                </div>
+              );
+            })()}
+
+            {!isQcCycleAudit(currentService, company) &&
+              catalog.billingPeriod && (
+                <p className="text-xs text-slate-600">
+                  Periodicidad:{' '}
+                  {catalog.billingPeriod}
+                </p>
+              )}
+
+            {!isQcCycleAudit(currentService, company) &&
+              catalog.cycleComplete && (
+                <p className="text-xs text-slate-600">
+                  Tipo: Ciclo completo
+                </p>
+              )}
 
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-700">
